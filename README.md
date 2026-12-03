@@ -1,44 +1,55 @@
-# Kraken Mount
+Kraken Mount 0.4.10 — fork de modgames44
 
-> **Fork de [quer3q/kraken-mount](https://github.com/quer3q/kraken-mount), mantenido por modgames44.**
-> Este fork sigue el código base de upstream hasta la **0.4.4** (instalador nativo, reporte de crashes, auto-actualización, ocultar juegos, backports, montaje de imágenes de disco, **control de ventilador**, **gestor de archivos** (pestaña Files) y **apagado/reinicio de consola**) y además añade:
-> - **Telemetría en vivo** (CPU del sistema y del payload + RAM), expuesta en `/api/telemetry`.
-> - Un **tema visual propio, "The Abyss"**: paleta abisal (teal bioluminiscente + azul mar) con fondo de océano.
-> - Empaqueta **[ampr-emu-ng](https://github.com/quer3q/ampr-emu-ng) 0.5.7** (la 0.5.1 de quer3q + decodificación LZ4 rápida opcional).
+Fork de quer3q/kraken-mount con interfaz The Abyss, telemetría en vivo y ampr-emu-ng 0.5.7 empaquetado. Esta versión está basada en upstream 0.4.4, así que incluye todo lo nuevo del proyecto original hasta esa versión, incluido el control de ventilador.
 
-Un montador de juegos para PS5. Encuentra juegos en el SSD interno, el disco M.2 y unidades USB.
+Novedades de este fork
+Interfaz The Abyss — tema oceánico propio del Kraken (teal bioluminiscente + azul mar, fondo abisal y burbujas).
+Dashboard (vista por defecto): resumen del sistema con estado de la consola, almacenamiento, biblioteca montada y motor AMPR.
+Diagnostics: sónar de CPU/RAM en vivo, dona de almacenamiento, bitácora y fallos del casco. Solo lectura.
+Telemetría (/api/telemetry): lecturas de CPU, RAM y uptime del payload vía sysctl. Inspirado en el monitor de TITAN-CORE, con estilo propio.
+ampr-emu-ng 0.5.7 empaquetado: motor AMPR con el LZ4 rápido (AMPR_LZ4_FAST) sobre la base de quer3q 0.5.1.
+Novedades heredadas de upstream 0.4.4
+Gestor de archivos (pestaña Files): explorar unidades, crear carpeta, y copiar / mover / desempaquetar / borrar como un trabajo a la vez con progreso y cancelación. Portado del gestor de ps5-dump-forge.
+Apagado / reinicio de consola y un "Stop" que libera correctamente los montajes (pilas /system_ex/app/<TID> e imágenes); en rest mode los montajes se pausan y se remontan al despertar.
+Mejoras en el decodificador kraken-mount-pkg.
+Opción de servir la UI comprimida (feature ui-gz, no usada en la build de WSL).
+Heredado de upstream (hasta 0.4.4)
+Control de ventilador (pestaña Fan): temperatura objetivo de /dev/icc_fan con lecturas SoC/CPU/M.2, target global o por juego. (Integrado con el tema The Abyss.)
+Instalador nativo de PKG (/api/install) con destino interno o externo.
+Montaje de imágenes de disco (.img / LVD) y liberación del contenedor .ffpfsc cuando su imagen interna no monta.
+Backports y gestión de apps ocultas.
+Auto-actualización del payload y relanzado de apps instaladas.
+Manejo de crashes y QR de acceso desde el teléfono.
+Formatos que monta
 
-Formatos soportados: FPKG debug (`.pkg`) y carpetas de juego, montados por inyección de fakelib + AMPR (igual que ShadowMount+), e imágenes de disco en solo lectura `.exfat` (exFAT), `.ffpkg` (UFS2), `.ffpfs` (PFS) y `.ffpfsc` (PFS comprimido con zstd). zstd no es un formato suelto: es la compresión interna de los `.ffpfsc` y de las caches de AMPR.
+Juegos (igual que ShadowMount+): archivos .pkg y carpetas de juego, mediante inyección de fakelib + motor AMPR, con registro del icono en el menú principal.
 
-## Cómo usar
+Imágenes de disco (vía LVD + driver de FS del kernel):
 
-1. Descarga `kraken-mount.elf` de [Releases](https://github.com/modgames44/kraken-mount-MOD/releases) y envíalo a tu PS5 jailbrekeada con el cargador de ELF (elfldr, puerto 9021) o payload-manager: `nc -w 3 <ip-ps5> 9021 < kraken-mount.elf`. kstuff debe estar cargado y ShadowMount+ **no** debe estar corriendo: Kraken Mount espera hasta que ambas condiciones se cumplan.
-2. Pon cada juego en una raíz de escaneo, o en una carpeta directamente dentro de una (por ejemplo `/data/homebrew/rpg/<juego>`; no se escanean carpetas más profundas, y en la raíz de una unidad solo la raíz misma):
-   * SSD interno: `/data/homebrew`, `/data/etaHEN/games`
-   * M.2 o disco extendido (`/mnt/ext0`, `/mnt/ext1`): `homebrew`, `etaHEN/games` o la raíz de la unidad
-   * USB (`/mnt/usb0` a `/mnt/usb7`): `homebrew`, `etaHEN/games` o la raíz de la unidad
-3. Cada juego recibe una notificación de "registered" y su propia tarjeta en el menú principal.
+Extensión	Sistema de archivos
+.exfat	exFAT
+.ffpkg	UFS2
+.ffpfs	PFS
+.ffpfsc	PFS comprimido (zstd)
 
-[ampr-emu-ng](https://github.com/quer3q/ampr-emu-ng) viene incluido y se instala en `/data/krakenmount/ampr/` al arrancar. Para usar otra build, pon su `libSceAmpr.sprx` ahí; se conserva hasta que lo borres.
+zstd no es un formato montable por sí solo: es la compresión interna de los contenedores .ffpfsc (que se descomprimen al vuelo) y de las cachés de AMPR que genera Kraken.
 
-Un juego que necesita el emulador de DLC o PlayGo y no trae ninguno recibe el incluido en su fakelib (ajuste `add_emulators`, activo por defecto); la copia propia del juego se conserva, salvo que sea una versión conocida más antigua de la incluida, que se actualiza. El stub de PlayGo se puede desactivar por juego en los detalles del juego. Detalles: [emulador DLC](https://github.com/modgames44/kraken-mount-MOD/blob/main/docs/dlcemu.md), [stub PlayGo](https://github.com/modgames44/kraken-mount-MOD/blob/main/docs/playgo.md).
+Instalación
+Descarga kraken-mount.elf de esta release.
+Envíalo al payload loader de tu PS5.
+Abre la interfaz web desde el navegador o el teléfono (la IP y el QR aparecen en pantalla).
+Copia tus .pkg o carpetas de juego a /data/homebrew (o homebrew en un USB) y pulsa Rescan. El icono aparece en el menú principal cuando se detecta y registra el contenido.
 
-Para usar otra build en un solo juego (una build debug, por ejemplo), ponla en `/data/krakenmount/ampr-titles/<TITLE_ID>/`; una carpeta vacía ahí corre ese juego sin ampr-emu-ng. Tras cada lanzamiento, Kraken Mount lee `/data/ampr_emu_status.txt` y avisa cuando ampr-emu-ng no cargó o reportó un problema (detalles en el log).
+El motor AMPR (libSceAmpr.sprx 0.5.7) va incrustado en el ELF; no hay que instalarlo aparte.
 
-Depurar un juego: añade su title id a "Debug ampr-emu-ng for these games" en los ajustes (`ampr_debug_titles`). Ese juego corre entonces la build debug incluida, y mientras corre Kraken Mount guarda sus métricas en `/data/krakenmount/debug/<TITLE_ID>/` (también en `http://<ip-ps5>:8097/api/debug/<TITLE_ID>/metrics.txt`).
-
-Las caches viven en `/data/krakenmount/caches/<TITLE_ID>`, los ajustes en `/data/krakenmount/config.toml` y el log en `/data/krakenmount/kraken.log`.
-
-Para compilarlo tú mismo: `ps5/build.sh` (necesita Docker), salida en `target/ps5/kraken-mount.elf`. En WSL/Linux sin Docker, este fork incluye `compilar_kraken_wsl.sh` (reproduce las dos etapas del build oficial).
-
-## Créditos
-
-* [drakmor/ShadowMountPlus](https://github.com/drakmor/ShadowMountPlus): el registro en el menú principal, el overlay sandbox de la fakelib, los backports, el montaje de imágenes y el control de ventilador están portados de ahí.
-* [drakmor/dlc_emu](https://github.com/drakmor/dlc_emu): el emulador de DLC incluido (`libSceAppContent.sprx`, `libSceNpEntitlementAccess.sprx`, `libSceGameUpdate.sprx`), añadido a la fakelib de un juego cuando este tiene un `dlc_emu.ini` en su raíz; una versión conocida más antigua que traiga el juego se actualiza, cualquier otra copia se conserva.
-* [drakmor/pgo_stub](https://github.com/drakmor/pgo_stub): el stub de PlayGo incluido (`libScePlayGo.sprx`), añadido a la fakelib cuando el `eboot.bin` importa `libScePlayGo` y el juego no trae ninguno.
-* [devchmod/TITAN-CORE](https://github.com/devchmod/TITAN-CORE) (GPL-3.0-or-later): el muestreador de telemetría en vivo (`telemetry.rs`, `telemetry_math.rs`) está portado de ahí.
-* [ps5-payload-sdk](https://github.com/ps5-payload-dev/sdk): el toolchain del PS5.
-
-## Licencia
-
-GPL-3.0-or-later (`LICENSE`). Los avisos de terceros están en `THIRD_PARTY_NOTICES`.
+Compatibilidad
+Mismo contrato con ampr que las versiones previas (pack AMPR v3, kraken.image, inyección de fakelib): no requiere cambios en ampr-emu-ng.
+No convive con ShadowMount+: ambos usan los mismos puntos de montaje (/system_ex/app/<TID>) y la misma base de registro. Kraken espera a que ShadowMount+ se cierre antes de continuar.
+Para quienes compilan
+Toolchain: compatible con rustc 1.99 (el rust-version de ps5-dump-forge se baja de 1.100 a 1.99 en el script de build, sin tocar tu toolchain).
+blake3 se fuerza a su implementación 100 % Rust (features = ["pure"]) para evitar el backend en C/ensamblador, que el compilador de PS5 rechaza.
+ps5-dump-forge y los shims de C no cambiaron respecto a versiones previas, así que el proceso de compilación es el mismo (sin tocar tu compilar_kraken_wsl.sh).
+Créditos
+quer3q/kraken-mount — proyecto base.
+TITAN-CORE (devchmod) — inspiración para el monitor de telemetría.
+Interfaz The Abyss, telemetría y empaquetado de ampr 0.5.7 — modgames44.
