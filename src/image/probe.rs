@@ -1,6 +1,7 @@
 //! Reads a game image without attaching it, through ps5-dump-forge's readers: `ps5-dump-forge-pfs`
 //! for `.ffpfs` and `.ffpfsc` (`open_ffpfsc`), `ps5upload-fpkg` (`exfat`, `ufs2_source`) for `.exfat`
-//! and `.ffpkg`. The scan uses it to check an image and read its `sce_sys/param.json` before
+//! and `.ffpkg`, and its `ps4_pkg` for a PS4 `.pkg`. The scan uses it to check an image and read its
+//! `sce_sys/param.json` (or `param.sfo`) before
 //! `image::ensure` attaches and mounts it.
 use std::collections::HashMap;
 use std::fs::File;
@@ -18,9 +19,10 @@ use super::Fs;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Probe {
     /// The game folder inside the (inner) image: "" for its root, else the name of the first folder
-    /// directly inside it (sorted) with `eboot.bin` and `sce_sys/param.json`.
+    /// directly inside it (sorted) with `eboot.bin` and `sce_sys/param.json` or `param.sfo`.
     pub game: String,
-    /// `sce_sys/param.json` of that folder.
+    /// `sce_sys/param.json` of that folder, or its `param.sfo` when the json gives no valid title id
+    /// (a PS4 package); read it with `scan::parse_game`.
     pub param: Vec<u8>,
     /// For a `.ffpfsc`: the name of the one image in its root (`PPSA01234.exfat`, `pfs_image.dat`).
     pub inner: Option<String>,
@@ -33,7 +35,7 @@ pub struct Probe {
 /// The game folder in a tree's file list: its root, else the first such folder directly inside it.
 fn game_of(files: &[String]) -> Option<String> {
     let has = |p: String| files.iter().any(|f| *f == p);
-    let is_game = |d: &str| has(format!("{d}eboot.bin")) && param_of(files, d).is_some();
+    let is_game = |d: &str| has(format!("{d}eboot.bin")) && (param_of(files, d, "param.json").is_some() || param_of(files, d, "param.sfo").is_some());
     if is_game("") {
         return Some(String::new());
     }
@@ -44,11 +46,11 @@ fn game_of(files: &[String]) -> Option<String> {
     dirs.into_iter().find(|d| is_game(&format!("{d}/"))).map(str::to_string)
 }
 
-/// `<d>sce_sys/param.json` in `files`, the exact name first, then any letter case (as `scan::ci_path`).
-fn param_of<'a>(files: &'a [String], d: &str) -> Option<&'a String> {
-    let exact = format!("{d}sce_sys/param.json");
+/// `<d>sce_sys/<name>` in `files`, the exact name first, then any letter case (as `scan::ci_path`).
+fn param_of<'a>(files: &'a [String], d: &str, name: &str) -> Option<&'a String> {
+    let exact = format!("{d}sce_sys/{name}");
     files.iter().find(|f| **f == exact)
-        .or_else(|| files.iter().find(|f| f.strip_prefix(d).is_some_and(|r| r.eq_ignore_ascii_case("sce_sys/param.json"))))
+        .or_else(|| files.iter().find(|f| f.strip_prefix(d).is_some_and(|r| r.eq_ignore_ascii_case(&format!("sce_sys/{name}")))))
 }
 
 pub(crate) fn open(image: &Path, fs: Fs) -> ps5upload_fpkg::Result<(Box<dyn SourceTree>, Option<String>)> {
@@ -60,6 +62,13 @@ pub(crate) fn open(image: &Path, fs: Fs) -> ps5upload_fpkg::Result<(Box<dyn Sour
         Fs::Pfsc => {
             let (tree, info) = ps5_dump_forge_pfs::open_ffpfsc(Box::new(File::open(image)?), &label)?;
             (tree, Some(info.inner_name))
+        }
+        // The game's files plus the container's sce_sys entries (Files unpack only; a PS4 pkg is never mounted).
+        Fs::Ps4Pkg => {
+            let f = File::open(image)?;
+            let len = f.metadata()?.len();
+            let pkg = ps5upload_fpkg::ps4_pkg::Ps4Package::open(Box::new(f), len, "00000000000000000000000000000000", label)?;
+            (Box::new(pkg), Some("pfs_image.dat".to_string()))
         }
     })
 }
@@ -76,18 +85,31 @@ fn read(image: &Path, fs: Fs) -> io::Result<Probe> {
         }
     })?;
     let files: Vec<String> = tree.files().iter().map(|f| f.path.clone()).collect();
-    let game = game_of(&files).ok_or_else(|| bad("no game folder (eboot.bin + sce_sys/param.json) in the image".into()))?;
+    let game = game_of(&files).ok_or_else(|| bad("no game folder (eboot.bin + sce_sys/param.json or param.sfo) in the image".into()))?;
     let prefix = if game.is_empty() { String::new() } else { format!("{game}/") };
-    let param_path = param_of(&files, &prefix).cloned().unwrap_or_default();
-    let size = tree.files().iter().find(|f| f.path == param_path).map_or(0, |f| f.size);
-    if size > MAX_PARAM_BYTES {
-        return Err(bad(format!("{param_path}: {size} bytes")));
-    }
-    // An I/O error stays one, so probe() retries it next pass.
-    let param = tree.read(&param_path).map_err(|e| match e {
-        ps5upload_fpkg::Error::Io(io) => io,
-        e => bad(format!("{param_path}: {e}")),
-    })?;
+    // The file's bytes (capped); an I/O error stays one, so probe() retries it next pass.
+    let mut get = |path: &String| -> io::Result<Vec<u8>> {
+        let size = tree.files().iter().find(|f| f.path == *path).map_or(0, |f| f.size);
+        if size > MAX_PARAM_BYTES {
+            return Err(bad(format!("{path}: {size} bytes")));
+        }
+        tree.read(path).map_err(|e| match e {
+            ps5upload_fpkg::Error::Io(io) => io,
+            e => bad(format!("{path}: {e}")),
+        })
+    };
+    // param.json when scan::parse_param accepts it (a PS4 package's holds no titleId), else param.sfo, else
+    // the param.json bytes (their error shows).
+    let json = param_of(&files, &prefix, "param.json").map(&mut get).transpose()?;
+    let param = match (json, param_of(&files, &prefix, "param.sfo")) {
+        (Some(j), _) if crate::scan::parse_param(&j).is_ok() => j,
+        (j, Some(sfo)) => match get(sfo) {
+            Ok(s) => s,
+            Err(e) => j.ok_or(e)?,
+        },
+        (Some(j), None) => j,
+        (None, None) => return Err(bad("no sce_sys/param.json or param.sfo".into())),
+    };
     let has = |name: &str| files.iter().any(|f| *f == format!("{prefix}{name}"));
     let (zstd, lz4) = (has("ampr_zstd.index"), has("ampr_assets.index"));
     Ok(Probe { game, param, inner, zstd, lz4 })
@@ -133,5 +155,6 @@ mod tests {
         assert_eq!(game_of(&v(&["B/eboot.bin", "B/sce_sys/param.json", "A/eboot.bin", "A/sce_sys/param.json"])), Some("A".into()));
         assert_eq!(game_of(&v(&["A/eboot.bin", "B/eboot.bin", "B/sce_sys/param.json"])), Some("B".into()));
         assert_eq!(game_of(&v(&["A/B/eboot.bin", "A/B/sce_sys/param.json", ".x/eboot.bin", ".x/sce_sys/param.json"])), None);
+        assert_eq!(game_of(&v(&["eboot.bin", "sce_sys/param.sfo"])), Some(String::new()));
     }
 }

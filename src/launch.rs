@@ -325,9 +325,12 @@ fn find_lib(sandbox: &str) -> Option<String> {
 }
 
 /// SMP resolve_sandbox_paths, first half: the one live "<tid>_<n>" sandbox with an app0 dir.
-/// Two live sandboxes are EBUSY (SMP: "need an explicit owner").
-fn resolve_sandbox(tid: &str) -> io::Result<String> {
-    let mut found = None;
+/// Two live sandboxes are EBUSY (SMP: "need an explicit owner"), unless all but one are `stale`
+/// sessions' (a dir ShellCore left behind); a stale one alone is taken over by the exec.
+/// ponytail: an exec in the stale sandbox itself would go to the new one; none is expected there
+/// once its last pid is 10 s gone (an exit-spawned ELF comes within EXIT_GRACE_MS).
+fn resolve_sandbox(tid: &str, stale: &HashSet<&str>) -> io::Result<String> {
+    let mut found = Vec::new();
     for name in list(SANDBOX_ROOT)? {
         let Some(n) = name.strip_prefix(tid).and_then(|r| r.strip_prefix('_')) else { continue };
         if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
@@ -336,12 +339,15 @@ fn resolve_sandbox(tid: &str) -> io::Result<String> {
         if !is_dir(&format!("{SANDBOX_ROOT}/{name}/app0")) {
             continue;
         }
-        if found.is_some() {
-            return Err(io::Error::from_raw_os_error(libc::EBUSY));
-        }
-        found = Some(name);
+        found.push(name);
     }
-    found.ok_or_else(|| io::Error::from_raw_os_error(libc::ENOENT))
+    let fresh: Vec<&String> = found.iter().filter(|n| !stale.contains(n.as_str())).collect();
+    match (found.len(), fresh.len()) {
+        (0, _) => Err(io::Error::from_raw_os_error(libc::ENOENT)),
+        (1, _) => Ok(found[0].clone()),
+        (_, 1) => Ok(fresh[0].clone()),
+        _ => Err(io::Error::from_raw_os_error(libc::EBUSY)),
+    }
 }
 
 /// Our layer on common/lib: the cache's fakelib (the game's libs with ampr copied on top, cache.rs).
@@ -374,6 +380,8 @@ struct Session {
     cleanup: Option<(u64, u64)>,
     /// The cleanup failed for good: layers kept, retried every KEPT_RETRY_MS, never forced.
     kept: bool,
+    /// Kept, and no process of the title found at the last retry (an adopted session tracks one pid).
+    no_game: bool,
     /// After an exit: the overlay is kept until this now_ms while it stays on top of common/lib.
     grace: Option<u64>,
     /// Adopted with sandbox mounts but no game process: the grace waits for one to show up.
@@ -404,6 +412,13 @@ impl Session {
         self.ready.is_none() && self.grace.is_none() && self.cleanup.is_none()
     }
 
+    /// Kept with the game gone and nothing of the title left (no overlay, redirect or /app0 mount),
+    /// only /data, fonts or a drive alias that will not come off: not `running`, still retried.
+    fn stale(&self) -> bool {
+        self.kept && self.no_game && self.pids.is_empty() && self.layers.is_empty() && self.redirected.is_none()
+            && !self.data.iter().any(|(p, _)| p.ends_with("/app0") || p.contains("/app0/"))
+    }
+
     fn new(tid: &str) -> Session {
         let [fakelib] = our_srcs(tid);
         let mut srcs = Vec::new();
@@ -412,11 +427,14 @@ impl Session {
         }
         // Folder and pkg games carry their backport in /app0 already (register.rs unionfs, the cache).
         let installed = crate::cache::stamp_kind(tid).as_deref() == Some("installed");
-        let backport = installed.then(|| Want { backport: crate::cache::stamp_backport(tid), hide_ampr: crate::cache::ng_dropped(tid) })
+        // PS4 titles (untested on a console): no NSFS redirects, no kstuff verdict (`title_of` is
+        // unverified for PS4 processes), no fonts nullfs (mount_fonts); the session still holds `running`.
+        let ps4 = crate::scan::ps4(tid);
+        let backport = (installed && !ps4).then(|| Want { backport: crate::cache::stamp_backport(tid), hide_ampr: crate::cache::ng_dropped(tid) })
             .filter(|w| w.backport.is_some() || w.hide_ampr);
         Session {
-            tid: tid.to_string(), lib: None, srcs, layers: Vec::new(), data: Vec::new(), made: Vec::new(), drives: None, drive_tries: Vec::new(), ready: None, pids: Vec::new(), cleanup: None, kept: false, grace: None, no_pid: false,
-            exits: Vec::new(), backport, redirected: None, seen: now_ms(), kstuff: fake_signed(tid, installed),
+            tid: tid.to_string(), lib: None, srcs, layers: Vec::new(), data: Vec::new(), made: Vec::new(), drives: None, drive_tries: Vec::new(), ready: None, pids: Vec::new(), cleanup: None, kept: false, no_game: false, grace: None, no_pid: false,
+            exits: Vec::new(), backport, redirected: None, seen: now_ms(), kstuff: !ps4 && fake_signed(tid, installed),
         }
     }
 
@@ -518,6 +536,9 @@ impl Session {
     /// SMP mount_sandbox_fonts: the console's fonts, read-only, for every title (the sandbox has no
     /// /preinst). None on a firmware without the folder.
     fn mount_fonts(&mut self, lib: &str) {
+        if crate::scan::ps4(&self.tid) {
+            return;
+        }
         if std::path::Path::new(FONTS).is_dir() {
             self.mount_dir(&format!("{}{FONTS}", sandbox_dir(lib)), FONTS, libc::MNT_RDONLY as i32);
         }
@@ -526,6 +547,10 @@ impl Session {
     /// SMP mount_sandbox_directory: nullfs of /data and every mounted /mnt/usbN, /mnt/extN in the
     /// sandbox (ng needs /data; the sandbox has none), then the fonts, writable /app0, /app0/kraken.
     fn mount_data(&mut self, lib: &str) {
+        // A fake-installed PS4 title (untested on a console): nothing is mounted in its sandbox, the session only tracks the process.
+        if crate::cache::stamp_kind(&self.tid).as_deref() == Some("ps4pkg") {
+            return;
+        }
         let root = sandbox_dir(lib);
         self.mount_dir(&format!("{root}/data"), "/data", 0);
         let mut drives = Vec::new();
@@ -1052,9 +1077,10 @@ impl Watcher {
         self.titles.lock().unwrap().clone()
     }
 
-    /// running = the title ids of the live sessions (a session ends after its cleanup).
+    /// running = the title ids of the live sessions (a session ends after its cleanup; a stale one
+    /// stays out).
     fn publish(&self) {
-        let now: HashSet<String> = self.sessions.values().map(|s| s.tid.clone()).collect();
+        let now: HashSet<String> = self.sessions.values().filter(|s| !s.stale()).map(|s| s.tid.clone()).collect();
         let mut r = self.running.lock().unwrap();
         if *r != now {
             tlog!("running: {:?}", now);
@@ -1102,7 +1128,7 @@ impl Watcher {
             // Our writable /app0 before /app0/kraken (data unmounts last-in first). Not for an
             // installed title: its /app0 can be the system's own rw nullfs.
             let (path, from) = (format!("{root}/app0"), format!("/system_ex/app/{tid}"));
-            if titles.contains(&tid) && crate::cache::stamp_kind(&tid).as_deref() != Some("installed") {
+            if titles.contains(&tid) && !matches!(crate::cache::stamp_kind(&tid).as_deref(), Some("installed" | "ps4pkg")) {
                 for m in all.iter().filter(|m| m.on == path && m.fstype == "nullfs" && m.from == from && !m.rdonly) {
                     s.data.push((path.clone(), m.fsid));
                 }
@@ -1308,7 +1334,7 @@ impl Watcher {
     fn attach(&mut self, pid: libc::pid_t, tid: &str) {
         let name = match self.sessions.iter().find(|(_, s)| s.pids.contains(&pid)) {
             Some((name, _)) => name.clone(),
-            None => match resolve_sandbox(tid) {
+            None => match resolve_sandbox(tid, &self.sessions.iter().filter(|(_, s)| s.stale()).map(|(n, _)| n.as_str()).collect()) {
                 Ok(name) => name,
                 Err(e) => {
                     tlog!("{tid} exec pid={pid}: no sandbox ({e})");
@@ -1492,7 +1518,10 @@ impl Watcher {
                     done.push(name.clone());
                 }
                 // Gone layers answer ENOENT/EINVAL, so a kept session ends once they are gone.
-                Some(_) if s.kept => s.cleanup = Some((deadline, now + KEPT_RETRY_MS)),
+                Some(_) if s.kept => {
+                    s.no_game = find_title_pid(&s.tid).is_none();
+                    s.cleanup = Some((deadline, now + KEPT_RETRY_MS));
+                }
                 Some(libc::EBUSY) if now < deadline => {
                     if first {
                         tlog!("{} overlay busy, retrying for {} ms: {name}", s.tid, CLEANUP_TIMEOUT_MS);
@@ -1500,11 +1529,16 @@ impl Watcher {
                     s.cleanup = Some((deadline, now + RETRY_MS));
                 }
                 Some(code) => {
+                    let pid = find_title_pid(&s.tid);
                     tlog!("{} cleanup FAILED errno={code}; {} layer(s), {} sandbox mount(s) left on {:?}, title pid {:?}; session kept, retried every {KEPT_RETRY_MS} ms: {name}",
-                        s.tid, s.layers.len(), s.data.len(), s.lib, find_title_pid(&s.tid));
+                        s.tid, s.layers.len(), s.data.len(), s.lib, pid);
                     s.log_holders();
                     s.kept = true;
+                    s.no_game = pid.is_none();
                     s.cleanup = Some((deadline, now + KEPT_RETRY_MS));
+                    if s.stale() {
+                        tlog!("{} game gone, only sandbox nullfs left: no longer running (scan, launch and quit go on); unmount retried every {KEPT_RETRY_MS} ms: {name}", s.tid);
+                    }
                 }
             }
         }

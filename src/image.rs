@@ -50,6 +50,8 @@ pub enum Fs {
     Pfs,
     /// The outer `.ffpfsc` container (mounted as pfs).
     Pfsc,
+    /// A PS4 `.pkg` (`\x7FCNT`): only unpacked (Files tab), never mounted (LVD attach takes no offset, console-tested).
+    Ps4Pkg,
 }
 
 impl Fs {
@@ -57,9 +59,16 @@ impl Fs {
         match self {
             Fs::Exfat => "exfatfs",
             Fs::Ufs => "ufs",
-            Fs::Pfs | Fs::Pfsc => "pfs",
+            Fs::Pfs | Fs::Pfsc | Fs::Ps4Pkg => "pfs",
         }
     }
+}
+
+/// A `.pkg` starting with `\x7FCNT` (a PS5 one starts with `\x7FFIH`).
+pub fn ps4_magic(path: &Path) -> bool {
+    use std::io::Read;
+    let mut m = [0u8; 4];
+    fs::File::open(path).and_then(|mut f| f.read_exact(&mut m)).is_ok() && m == *b"\x7FCNT"
 }
 
 #[repr(C)]
@@ -326,7 +335,7 @@ fn profile(image: &Path, fs: Fs) -> Profile {
         Fs::Pfs => LVD_TYPE_SAVE_DATA,
         Fs::Ufs if legacy => LVD_TYPE_DOWNLOAD_DATA,
         Fs::Exfat if legacy => LVD_TYPE_SINGLE,
-        Fs::Ufs | Fs::Exfat => LVD_TYPE_SAVE_DATA,
+        Fs::Ufs | Fs::Exfat | Fs::Ps4Pkg => LVD_TYPE_SAVE_DATA, // Ps4Pkg is never mounted
     };
     Profile {
         legacy, nested, sector, secondary,
@@ -524,7 +533,8 @@ fn mount(image: &Path, fs: Fs, size: u64, mp: &Path) -> io::Result<()> {
             ("budgetid", Some("game")), ("large", Some("yes")), ("timezone", Some("static")),
             ("async", None), ("noatime", None), ("ignoreacl", None), ("automounted", None),
         ],
-        Fs::Pfs | Fs::Pfsc => vec![
+        // Ps4Pkg is never mounted (fs_of does not return it).
+        Fs::Pfs | Fs::Pfsc | Fs::Ps4Pkg => vec![
             ("from", Some(&dev)), ("fspath", Some(&fspath)), ("fstype", Some("pfs")),
             ("sigverify", Some("0")), ("mkeymode", Some("AC")), ("budgetid", Some("game")),
             ("playgo", Some("0")), ("disc", Some("0")), ("ekpfs", Some(ZERO_EKPFS)),

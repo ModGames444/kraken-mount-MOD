@@ -39,8 +39,12 @@ pub fn copy_in(root: &Path, tid: &str) -> Option<PathBuf> {
     [root.join("user/app").join(tid).join("app.pkg"), root.join("mnt/ext0/user/app").join(tid),
         root.join("mnt/ext1/user/app").join(tid)]
         .into_iter()
-        .find(|p| !matches!(fs::symlink_metadata(p),
-            Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR))))
+        // A symlinked app.pkg is a PS4 fake install (ps4fake.rs), not a copy: a real install's is a regular
+        // file on /user, which holds no symlinks.
+        .find(|p| match fs::symlink_metadata(p) {
+            Ok(m) => !m.file_type().is_symlink(),
+            Err(e) => !matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR)),
+        })
 }
 
 /// A copy exists and Kraken Mount has no unfinished install of it.
@@ -107,6 +111,10 @@ pub fn list_in(root: &Path) -> Vec<Game> {
             }
             let dir = entry.path();
             let pkg = dir.join("app.pkg");
+            // A PS4 fake install (ps4fake.rs): see `copy_in`.
+            if fs::symlink_metadata(&pkg).is_ok_and(|m| m.file_type().is_symlink()) {
+                continue;
+            }
             let size = match fs::metadata(&pkg) {
                 Ok(m) => m.len(),
                 // No app.pkg in /user/app: Kraken's staging or an ext install's stub.
@@ -120,7 +128,16 @@ pub fn list_in(root: &Path) -> Vec<Game> {
                 Err(_) => crate::cache::du(&dir),
             };
             let meta = root.join("user/appmeta").join(&tid).join("param.json");
-            let parsed = fs::read(&meta).and_then(|j| parse_installed(&j));
+            let mut parsed = fs::read(&meta).and_then(|j| parse_installed(&j));
+            // A PS4 install may have no param.json, or only a gameIntent one: its param.sfo names it.
+            if parsed.is_err() {
+                let sfo = [root.join("user/appmeta").join(&tid).join("param.sfo"),
+                    root.join("system_data/priv/appmeta").join(&tid).join("param.sfo")].iter()
+                    .find_map(|p| fs::read(p).and_then(|b| crate::scan::parse_sfo(&b)).ok());
+                if let Some((_, name, version)) = sfo {
+                    parsed = Ok(Some((name, version)));
+                }
+            }
             let (title_name, version) = match parsed {
                 Ok(Some(nv)) => nv,
                 Ok(None) => continue,

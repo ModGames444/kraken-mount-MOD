@@ -17,6 +17,7 @@ mod fan;
 mod files;
 mod launch;
 mod net;
+mod ps4fake;
 mod register;
 mod scan;
 mod shutdown;
@@ -82,7 +83,7 @@ fn backport_of(src: &Source) -> Option<&std::path::Path> {
     match src.kind {
         Kind::Folder(_) => src.backport.as_deref(),
         // A pkg's backport is in its cache; an installed title is never mounted by us.
-        Kind::Pkg | Kind::Installed => None,
+        Kind::Pkg | Kind::Installed | Kind::Ps4Pkg => None,
     }
 }
 
@@ -171,6 +172,10 @@ fn relink_moved(s: &Settings, src: &Source, from: &std::path::Path) -> std::io::
     if matches!(src.kind, Kind::Folder(_)) {
         register::remount(&src.title_id, &cache::app0(src), backport_of(src))?;
     }
+    // The hold dir's app.pkg link and the install files that name the path; no register call.
+    if src.kind == Kind::Ps4Pkg {
+        ps4fake::place(src)?;
+    }
     CACHES_CHANGED.store(true, Ordering::SeqCst);
     cache::relink(src, s, from)?;
     // A registered title skips build_and_register, and the moved copy may have other modes.
@@ -203,9 +208,33 @@ fn process(
     }
     // Uninstalled outside Kraken Mount since this run registered it: it registers in full again.
     // ponytail: a deleted app.db row with the staged files left is not seen. installed_pkg has no staged files.
-    if src.kind != Kind::Installed && !scan::installed_pkg(src) && registered.contains(tid) && !register::staged(tid) {
+    if src.kind != Kind::Installed && src.kind != Kind::Ps4Pkg && !scan::installed_pkg(src) && registered.contains(tid) && !register::staged(tid) {
         log!("{tid}: no longer on the home screen; registering again");
         registered.remove(tid);
+    }
+    // A PS4 package with a real install in progress (marker or job): its fake-install files are not touched.
+    // Only a running job: a failed install keeps its marker, which must not block the title for good.
+    if src.kind == Kind::Ps4Pkg && install::busy_tid().as_deref() == Some(tid.as_str()) {
+        return;
+    }
+    // A fake install whose .pkg is gone (the link dangles) while a folder or image of the title is the source now: it goes
+    // first, as process_ps4 does the other way round, or the folder would register through its nullfs into the hold dir.
+    // Only a confirmed missing target: a USB hiccup's other errors must not remove a working fake install.
+    let gone = || std::fs::metadata(format!("{}/{tid}/app.pkg", ps4fake::HOLD))
+        .is_err_and(|e| matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR)));
+    if src.kind != Kind::Ps4Pkg && src.kind != Kind::Installed && ps4fake::owned(tid) && gone() {
+        let running = state.running.lock().unwrap().clone();
+        match ps4fake::remove(tid, &running) {
+            Ok(()) => {
+                registered.remove(tid);
+                log!("{tid}: fake install of a gone .pkg removed; {} is the source now", src.path.display());
+                state.update(&src.path, |g| g.status = "pending");
+            }
+            Err(e) => {
+                finish(state, s, src, registered, failed, Err(e), true);
+            }
+        }
+        return;
     }
     let mut fresh = cache::check(src, s);
     if let (false, Fresh::Moved(from)) = (forced, &fresh) {
@@ -213,11 +242,15 @@ fn process(
             Ok(()) => cache::check(src, s),
             // Refused by Stop or rest mode: no rebuild of the cache, the pass after wake relinks.
             Err(e) if shutdown::stopping() => return log!("{tid} ({}): relink: {e}", src.path.display()),
+            // A PS4 package: Stale would uninstall the fake install; retried next pass.
+            Err(e) if src.kind == Kind::Ps4Pkg => return log!("{tid} ({}): relink: {e}; retried next pass", src.path.display()),
             // The rebuild path below logs and reports what still fails.
             Err(e) => Fresh::Stale(format!("relink failed: {e}")),
         };
     }
-    let r = if !forced && failed.get(&src.path).is_some_and(|(k, at)| at.elapsed() < RETRY_FAILED && *k == inputs_key(src, s)) {
+    let r = if src.kind == Kind::Ps4Pkg {
+        return process_ps4(state, s, src, registered, failed, staged, forced, &fresh);
+    } else if !forced && failed.get(&src.path).is_some_and(|(k, at)| at.elapsed() < RETRY_FAILED && *k == inputs_key(src, s)) {
         state.update(&src.path, |g| g.status = "error");
         return;
     } else if !forced && matches!(fresh, Fresh::Fresh) && registered.contains(tid) && src.kind == Kind::Installed {
@@ -250,6 +283,92 @@ fn process(
         }
         r => {
             finish(state, s, src, registered, failed, r.map(|reg| reg == Reg::New), true);
+        }
+    }
+}
+
+/// Titles of a pass that get new PS4 fake-install files and an InstallAll (ps4mount batches 5).
+const PS4_BATCH: usize = 5;
+
+/// A fake-installed PS4 package (DESIGN.md PS4 fake install; console-tested on FW 13.60 with one game). `process` has already
+/// returned for a running title, so nothing of a running one is placed, mounted, unmounted or removed.
+#[allow(clippy::too_many_arguments)]
+fn process_ps4(
+    state: &State, s: &Settings, src: &Source, registered: &mut HashSet<String>, failed: &mut Failed,
+    staged: &mut Vec<Source>, forced: bool, fresh: &Fresh,
+) {
+    let tid = &src.title_id;
+    // A real install of it (the Install button) owns /user/app/<TID> meanwhile; a leftover marker does not.
+    if install::busy_tid().as_deref() == Some(tid.as_str()) {
+        return;
+    }
+    if !forced && failed.get(&src.path).is_some_and(|(k, at)| at.elapsed() < RETRY_FAILED && *k == inputs_key(src, s)) {
+        state.update(&src.path, |g| g.status = "error");
+        return;
+    }
+    let reg = ps4fake::registered(tid);
+    if !forced && matches!(fresh, Fresh::Fresh) && reg {
+        match ps4fake::mount(tid) {
+            Ok(()) => {
+                registered.insert(tid.clone());
+                mark_ready(state, src);
+            }
+            Err(e) => {
+                finish(state, s, src, registered, failed, Err(e), true);
+            }
+        }
+        return;
+    }
+    // Registered by Kraken from another source of the title (a PS4 folder or image): that stack and registration go
+    // first, as auto-remove does; the next pass fake-installs the package.
+    // Only with our stamp: is_ours alone also passes another tool's registration. Without one, place refuses (in app.db, not ours).
+    if cache::stamp_kind(tid).is_some_and(|k| k != "ps4pkg") && register::is_ours(tid).is_ok() && register::in_app_db(tid) {
+        match register::unmount_title(tid).and_then(|()| register::uninstall(tid)) {
+            Ok(()) => {
+                register::forget(tid);
+                registered.remove(tid);
+                log!("{tid}: registered from another source; removed before the PS4 fake install");
+                state.update(&src.path, |g| g.status = "pending");
+            }
+            Err(e) => {
+                finish(state, s, src, registered, failed, Err(e), true);
+            }
+        }
+        return;
+    }
+    // A changed package: removed (unmount, uninstall, hold dir), placed again by the next pass. Ours by the hold link,
+    // not by `registered`, which reads the new package's content id.
+    if matches!(fresh, Fresh::Stale(_)) && ps4fake::owned(tid) && cache::stamp_kind(tid).as_deref() == Some("ps4pkg") {
+        log_rebuild(tid, fresh);
+        let running = state.running.lock().unwrap().clone();
+        match ps4fake::remove(tid, &running) {
+            Ok(()) => {
+                registered.remove(tid);
+                state.update(&src.path, |g| g.status = "pending");
+            }
+            Err(e) => {
+                finish(state, s, src, registered, failed, Err(e), true);
+            }
+        }
+        return;
+    }
+    // InstallAll waits for any install (install_staged): nothing new is placed meanwhile.
+    if !reg && (install::busy_tid().is_some() || staged.iter().filter(|g| g.kind == Kind::Ps4Pkg).count() >= PS4_BATCH) {
+        return;
+    }
+    log_rebuild(tid, fresh);
+    state.update(&src.path, |g| g.status = "building");
+    let r = ps4fake::place(src).and_then(|()| cache::build(src, s)).and_then(|()| {
+        cache::fix_access(src);
+        ps4fake::mount(tid)
+    });
+    match r {
+        Ok(()) if !reg => {
+            state.update(&src.path, |g| g.status = "checking");
+            staged.push(src.clone());
+        }
+        r => {
+            finish(state, s, src, registered, failed, r.map(|()| false), true);
         }
     }
 }
@@ -346,8 +465,19 @@ fn install_staged(
     DEFERRED_LOGGED.store(false, Ordering::SeqCst);
     let r = register::install_all(&tids);
     let (one, mut report) = (tids.len() == 1, false);
+    // ps4mount waits up to 30 s for the databases: a PS4 title not in app.db by then is an error for it.
+    let deadline = Instant::now() + Duration::from_secs(30);
     for src in staged.drain(..) {
-        let r = r.as_ref().map(|_| true).map_err(|e| std::io::Error::new(e.kind(), e.to_string()));
+        let mut r = r.as_ref().map(|_| true).map_err(|e| std::io::Error::new(e.kind(), e.to_string()));
+        if src.kind == Kind::Ps4Pkg && r.is_ok() {
+            while !ps4fake::registered(&src.title_id) {
+                if Instant::now() >= deadline {
+                    r = Err(std::io::Error::other("not registered 30 s after sceAppInstUtilAppInstallAll"));
+                    break;
+                }
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        }
         report |= finish(state, s, &src, registered, failed, r, one);
     }
     // One toast per batch: queued toasts show one by one and the PS button opens the one on screen.
@@ -975,6 +1105,18 @@ fn auto_remove(state: &State, s: &Settings, r: &scan::ScanResult, timers: &mut M
             return;
         }
         let source = &missing[&tid];
+        // A fake-installed PS4 package: its own remove (never the /system_ex/app path); a busy mount retries next pass.
+        if cache::stamp_kind(&tid).as_deref() == Some("ps4pkg") {
+            match ps4fake::remove(&tid, &running) {
+                Ok(()) => {
+                    timers.removed.insert(tid.clone());
+                    log!("{tid}: source {source} missing for {} s, fake install removed", now.saturating_sub(timers.since[&tid]));
+                    state.titles.lock().unwrap().remove(&tid);
+                }
+                Err(e) => log!("{tid}: auto-remove: fake install ({source}): {e}"),
+            }
+            continue;
+        }
         // A console install run through ng: a pkg stamp whose source is under /user/app.
         let console = std::path::Path::new(source.as_str()).starts_with("/user/app");
         if console {

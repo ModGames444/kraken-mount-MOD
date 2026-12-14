@@ -15,6 +15,8 @@ mod kraken;
 mod outer;
 mod pkg;
 mod protected;
+/// Builders of the files a PS4 package install leaves behind (port of ps4mount's build.c).
+pub mod ps4fake;
 mod tree;
 
 use alloc::string::String;

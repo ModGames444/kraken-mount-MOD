@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Kraken Mount v0.4.10</title>
+<title>Kraken Mount v0.5.0-abyss</title>
 <style>
 /* Hallmark · macrostructure: Workbench (side rail + working pane) · genre: atmospheric · tone: utilitarian
  * nav: N3 side-rail · themes: abyss/ember/moss/cobalt/dusk/rose/sand/volt/mono x dark/light · tokens first, colors never raw below them */
@@ -640,7 +640,8 @@ button.small { height: 2.2rem; padding: 0 var(--space-3); font-size: 1.1rem; }
 button.primary { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 button.danger { background: var(--danger-bg); color: var(--danger); }
 button.primary:hover, button.danger:hover { opacity: 0.85; }
-button:disabled { opacity: 0.5; cursor: default; }
+/* Grey too: a half-opaque accent button read as a muted, still active one. */
+button:disabled { opacity: 0.5; cursor: default; -webkit-filter: grayscale(1); filter: grayscale(1); }
 .content {
   -webkit-box-flex: 1; flex: 1 1 auto; min-width: 0; height: 100%;
   overflow-y: auto; -webkit-overflow-scrolling: touch;
@@ -875,6 +876,17 @@ button.close .icon { width: 1.3rem; height: 1.3rem; }
 }
 .dialog h2 { margin-bottom: var(--space-3); font-size: 1.5rem; }
 .dialog p { margin-bottom: var(--space-5); color: var(--ink-2); overflow-wrap: break-word; }
+.dialog.unwide { max-width: 44rem; }
+#cextra { margin-bottom: var(--space-5); }
+.uncopy { display: block; margin-bottom: var(--space-2); padding: var(--space-3); border-radius: var(--radius-sm); background: var(--surface-2); }
+.uncopy > span { display: block; }
+.uncopy input { margin-inline-end: var(--space-2); }
+.uncopy .undel { color: var(--danger); font-weight: 600; }
+.uncopy .unpath { display: block; font-family: var(--font-mono); overflow-wrap: anywhere; }
+.uncopy small { display: block; color: var(--ink-2); }
+.unnote { margin-top: var(--space-3); padding: var(--space-3); border-radius: var(--radius-sm); }
+.unnote.warn { background: var(--warn-bg); color: var(--warn); }
+.unnote.ok { background: var(--ok-bg); color: var(--ok); }
 .dialog .btns { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: var(--space-2); }
 /* ---------- Settings: grouped cards, every change applies at once ---------- */
 .settings { max-width: 60rem; }
@@ -1037,8 +1049,8 @@ button.swatch[aria-checked="true"] { border-color: transparent; box-shadow: none
 .banner.ok { background: var(--surface); color: var(--ink); }
 .banner.show { display: block; }
 .banners .banner.show:first-child { margin-top: var(--space-5); }
-#update.show { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2) var(--space-4); }
-#update-msg { flex: 1 1 16rem; }
+#update.show, #unfail.show { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2) var(--space-4); }
+#update-msg, #unfail-msg { flex: 1 1 16rem; }
 .banner-btns { display: flex; gap: var(--space-2); }
 .banner-btns button[hidden] { display: none; }
 .card .status-pill, .card .running-pill { right: var(--space-2); max-width: calc(100% - 1rem); overflow: hidden; text-overflow: ellipsis; }
@@ -1046,14 +1058,14 @@ button.swatch[aria-checked="true"] { border-color: transparent; box-shadow: none
 /* Over art the pills keep the dark label backdrop; the state shows as colored ink plus a dot. */
 .card .status-pill.s-duplicate { color: var(--label-warn); }
 .card .status-pill.s-building, .card .status-pill.s-checking { background: var(--accent); color: var(--accent-ink); }
-.card .running-pill { top: 2.6rem; color: var(--label-ok); }
+.card .running-pill { color: var(--label-ok); }
 .card .running-pill:before, .card .status-pill.s-duplicate:before {
   content: ""; display: inline-block; width: 0.45rem; height: 0.45rem; margin-right: 0.3rem;
   border-radius: 50%; background: currentColor; vertical-align: 0.05rem;
 }
-.card .status-pill[hidden] + .running-pill { top: var(--space-2); }
-.card.img .status-pill, .card.img .status-pill[hidden] + .running-pill { top: 2.6rem; }
-.card.img .running-pill { top: 4.7rem; }
+/* Bottom right, over the name band (their parent): at the top a long badge (Folder, FFPFSC) ran into them. */
+.card .status-pill, .card .status-pill[hidden] + .running-pill { top: auto; bottom: calc(100% + var(--space-2)); }
+.card .running-pill { top: auto; bottom: calc(100% + var(--space-2) + 2.1rem); }
 /* Installed games: a second badge (Retail) under the source badge. */
 .badge.b2 { top: calc(var(--space-2) + 1.85rem); }
 .badge.inst { color: var(--label-ok); }
@@ -1075,11 +1087,11 @@ html.rail-collapsed .rail-pct { position: absolute; right: 0; bottom: 0.1rem; ma
 .meter.ibar { width: 100%; height: 0.6rem; margin: var(--space-3) 0 var(--space-2); }
 .meter.ibar i { -webkit-transition: width var(--dur) var(--ease-out); transition: width var(--dur) var(--ease-out); }
 .ijob-nums { display: flex; justify-content: space-between; font-variant-numeric: tabular-nums; color: var(--ink-2); font-size: 1.1rem; }
-.iqueue { display: flex; flex-wrap: wrap; gap: var(--space-3); margin-top: var(--space-3); padding-top: var(--space-3); border-top: 1px solid var(--line); font-size: 1.1rem; }
-.ilbl { color: var(--muted); }
+.instk { padding-left: var(--space-5); }
+[dir="rtl"] .instk { padding-left: 0; padding-right: var(--space-5); }
 .ihint { margin: 0 0 var(--space-2); }
-#pdempty { padding-bottom: var(--space-4); }
-#pdlist:empty, #keptlist:empty, #imsg:empty { display: none; }
+#patchempty, #dlcempty { padding-bottom: var(--space-4); }
+#patchlist:empty, #dlclist:empty, #keptlist:empty, #imsg:empty { display: none; }
 .bprow .pdkind { flex: none; min-width: 4rem; text-align: center; padding: var(--space-1) var(--space-2); border-radius: var(--radius-sm); font: 600 1rem var(--font-mono); background: var(--surface-2); color: var(--ink-2); }
 .bprow .pdsize { flex: none; min-width: 5rem; text-align: right; color: var(--ink-2); font-variant-numeric: tabular-nums; font-size: 1.1rem; }
 .bprow .pdwhy { flex: none; max-width: 100%; color: var(--muted); font-size: 1.1rem; overflow-wrap: anywhere; }
@@ -1171,7 +1183,7 @@ html.rail-collapsed .rail-pct { position: absolute; right: 0; bottom: 0.1rem; ma
 /* Off: everything below the header is greyed and out of reach; disabled controls are not dimmed twice. */
 .fan-off .fanbody, .settings:not(.fan-off) #fgames.off .grow, .settings:not(.fan-off) #fgames.off #faddrow { opacity: 0.45; pointer-events: none; }
 .fan-off .fanbody button:disabled, .fan-off .fanbody input:disabled, .fan-off .fanbody select:disabled,
-#fgames.off button:disabled, #fgames.off select:disabled { opacity: 1; }
+#fgames.off button:disabled, #fgames.off select:disabled { opacity: 1; -webkit-filter: none; filter: none; }
 .addctl { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
 .stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-3); padding: var(--space-4) 0 var(--space-3); }
 .stat { padding: var(--space-3); border-radius: var(--radius); background: var(--surface-2); min-width: 0; }
@@ -1439,6 +1451,8 @@ html[data-theme="dark"][data-scheme="abyss"] button.primary { box-shadow: 0 0 0.
   <div class="banner warn" id="waiting" role="status"></div>
   <div class="banner warn" id="scanoff" role="status"></div>
   <div class="banner" id="eject" role="status"></div>
+  <div class="banner warn" id="unfail"><span id="unfail-msg" role="status"></span>
+    <span class="banner-btns"><button class="small" type="button" id="unfail-ok" data-i18n="close">Close</button></span></div>
   <div class="banner ok" id="update"><span id="update-msg" role="status"></span>
     <span class="banner-btns"><button class="small primary" type="button" id="update-go">Update</button><button class="small" type="button" id="update-later">Later</button></span></div>
 </div>
@@ -1531,12 +1545,12 @@ html[data-theme="dark"][data-scheme="abyss"] button.primary { box-shadow: 0 0 0.
     <p class="bphint" data-i18n="iHint">Installs a package with the console's own installer. Base games are installed from their game sheet in the Library; patches and DLC found in the scan folders are listed here.</p>
     <p class="msg err" id="imsg" role="alert"></p>
     <div class="chips itabs" id="itabs" role="group" aria-label="Install" data-i18n-aria="installTab">
-      <button class="seg-opt" type="button" id="itab-run" data-itab="run"><span data-i18n="itRun">Running</span></button>
-      <button class="seg-opt" type="button" id="itab-pd" data-itab="pd"><span data-i18n="gPatches">Patches and DLC</span> <span class="count" id="itab-pd-n"></span></button>
-      <button class="seg-opt" type="button" id="itab-kept" data-itab="kept"><span data-i18n="itKept">Already installed</span> <span class="count" id="itab-kept-n"></span></button>
+      <button class="seg-opt" type="button" id="itab-run" data-itab="run"><span data-i18n="itRun">Running</span> <span class="count" id="itab-run-n"></span></button>
+      <button class="seg-opt" type="button" id="itab-patch" data-itab="patch"><span data-i18n="itPatches">Patches</span> <span class="count" id="itab-patch-n"></span></button>
+      <button class="seg-opt" type="button" id="itab-dlc" data-itab="dlc"><span data-i18n="itDlc">DLC</span> <span class="count" id="itab-dlc-n"></span></button>
+      <button class="seg-opt" type="button" id="itab-kept" data-itab="kept"><span data-i18n="itKept">Installed</span> <span class="count" id="itab-kept-n"></span></button>
     </div>
-    <div class="ipane" data-ipane="run">
-    <p class="dstats ihint" id="irunnone" data-i18n="irunNone">Nothing is installing right now.</p>
+    <!-- Pinned above every tab while an install runs. -->
     <section class="group ijob" id="ijob" aria-label="Installing now" data-i18n-aria="iNow" hidden>
       <div class="ijob-head">
         <div class="bpname"><b id="iname"></b><span id="isub"></span></div>
@@ -1545,7 +1559,12 @@ html[data-theme="dark"][data-scheme="abyss"] button.primary { box-shadow: 0 0 0.
       </div>
       <div class="meter ibar"><i id="ibarfill"></i></div>
       <div class="ijob-nums"><span id="ibytes"></span><span id="ipct"></span></div>
-      <div class="iqueue" id="iqueue" hidden><span class="ilbl" data-i18n="upNext">Up next</span><span id="iqlist"></span></div>
+    </section>
+    <div class="ipane" data-ipane="run">
+    <p class="dstats ihint" id="irunnone" data-i18n="irunNone">Nothing is installing right now.</p>
+    <section class="group" id="iqueue" aria-labelledby="g-iq" hidden>
+      <h3 id="g-iq" data-i18n="upNext">Up next</h3>
+      <div id="iqlist"></div>
     </section>
     <section class="group" aria-labelledby="g-iopt">
       <h3 id="g-iopt" data-i18n="gAfter">After install</h3>
@@ -1554,10 +1573,16 @@ html[data-theme="dark"][data-scheme="abyss"] button.primary { box-shadow: 0 0 0.
         <input type="checkbox" id="i_del"></label>
     </section>
     </div>
-    <div class="ipane" data-ipane="pd" hidden>
-    <section class="group" aria-labelledby="itab-pd">
-      <div id="pdlist"></div>
-      <p class="dstats ihint" id="pdempty" hidden data-i18n="pdNone">No patch or DLC packages found in the scan folders.</p>
+    <div class="ipane" data-ipane="patch" hidden>
+    <section class="group" aria-labelledby="itab-patch">
+      <div id="patchlist"></div>
+      <p class="dstats ihint" id="patchempty" hidden data-i18n="patchNone">No patch packages found in the scan folders.</p>
+    </section>
+    </div>
+    <div class="ipane" data-ipane="dlc" hidden>
+    <section class="group" aria-labelledby="itab-dlc">
+      <div id="dlclist"></div>
+      <p class="dstats ihint" id="dlcempty" hidden data-i18n="dlcNone">No DLC packages found in the scan folders.</p>
     </section>
     </div>
     <div class="ipane" data-ipane="kept" hidden>
@@ -1855,6 +1880,7 @@ html[data-theme="dark"][data-scheme="abyss"] button.primary { box-shadow: 0 0 0.
         <button type="button" id="m-report" data-i18n="report">Report</button>
         <button type="button" id="m-hide" data-i18n="hide">Hide</button>
         <button class="danger" type="button" id="m-delete" data-i18n="delete">Delete</button>
+        <button class="danger" type="button" id="m-uninstall" data-i18n="uninstall" hidden>Uninstall</button>
       </div>
     </div>
     <div class="sheet-head">
@@ -1889,6 +1915,7 @@ html[data-theme="dark"][data-scheme="abyss"] button.primary { box-shadow: 0 0 0.
   <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="ctitle">
     <h2 id="ctitle"></h2>
     <p id="ctext"></p>
+    <div id="cextra" hidden></div>
     <div class="btns">
       <button id="cno" type="button" data-i18n="cancel">Cancel</button>
       <button id="cyes" class="danger" type="button"></button>
@@ -1952,13 +1979,13 @@ var MSG = {
     stopped: 'Kraken Mount stopped. Open the Kraken Mount tile to start it again.',
     // Library: filters, drives, cards, empty state, log
     prevFilter: 'Previous filter (L2)', nextFilter: 'Next filter (R2)', sourceType: 'Source type',
-    kindAll: 'All', kindFolders: 'Plain', badgeFolder: 'Plain',
+    kindAll: 'All', kindFolders: 'Folder', badgeFolder: 'Folder',
     driveInternal: 'Internal', driveUsb: 'USB {n}', driveExt: 'Extended {n}',
     driveFree: 'free {free} of {total}',
     eject: 'Unmount', ejecting: 'Unmounting...', ejectAria: 'Unmount {drive}', ejectTitle: 'Unmount {drive}?',
     ejectText: 'Keep the drive connected until this finishes. Games on it leave the library.', ejected: '{drive} unmounted. You can disconnect it now.', ejectFailed: 'Could not unmount {drive}: {reason}',
     stPending: 'Pending', stChecking: 'Checking', stBuilding: 'Building', stReady: 'Ready',
-    stError: 'Error', stDuplicate: 'Duplicate', running: 'Running',
+    stError: 'Error', stDuplicate: 'Duplicate', stPackage: 'Not installed', running: 'Running',
     statusRunning: '{status} · running',
     cardAria: '{name}, {type}, {status}', cardAriaRunning: '{name}, {type}, {status}, running',
     noGames: 'No games found.', noGamesType: 'No games of this type.',
@@ -1990,6 +2017,17 @@ var MSG = {
     rebuildText: 'The cache will be built again. The game is unavailable until it finishes.',
     rebuildYes: 'Rebuild',
     deleteTitle: 'Delete {name}?',
+    uninstall: 'Uninstall',
+    unTitle: 'Uninstall {name}?',
+    unText: 'The console deletes the installed game ({size}) from {drive}, with its patch.',
+    unSaves: 'Saves stay.',
+    unUndo: 'This cannot be undone.',
+    unBack: 'After the uninstall Kraken Mount puts {name} back on the home screen, run from {path}.',
+    unBackPs4: 'After the uninstall Kraken Mount puts {name} back on the home screen, run from {path} as a fake install.',
+    unNone: 'Nothing is left to register: the game leaves the home screen.',
+    unYes: 'Uninstall',
+    unYesDel: 'Uninstall and delete {n}',
+    unFailed: 'Uninstall failed: {error}',
     deletePkg: 'The .pkg file and its cache will be deleted from the drive: {path}. This cannot be undone.',
     deleteFolder: 'The game folder and its cache will be deleted from the drive: {path}. This cannot be undone.',
     deleteImage: 'The image file and its cache will be deleted from the drive: {path}. This cannot be undone.', delDupImage: 'This image file will be deleted from the drive: {path}. The library copy and its cache stay. This cannot be undone.',
@@ -2037,7 +2075,7 @@ var MSG = {
     driveStats: '{used} used · {free} free · {total} total', driveGames: '{n} games · {size}', driveNoGames: 'No games',
     showGames: 'Show games', noDrives: 'No drives found.',
     hiddenTab: 'Hidden', hide: 'Hide', unhide: 'Unhide', hdUnhideAll: 'Unhide all',
-    itRun: 'Running', itKept: 'Already installed', irunNone: 'Nothing is installing right now.', keptNone: 'No installed game has its .pkg in the scan folders.',
+    itRun: 'Running', itKept: 'Installed', irunNone: 'Nothing is installing right now.', keptNone: 'No installed game has its .pkg in the scan folders.',
     hdDelText: 'It is deleted from the drive: {path}. This cannot be undone.', hdDelFailed: 'Could not delete: {error}',
     dupTab: 'Duplicates',
     hideDupText: 'Kraken Mount stops listing this copy: {path}. The library copy stays; Unhide it from the Hidden screen.', delDupPkg: 'This .pkg file will be deleted from the drive: {path}. The library copy and its cache stay. This cannot be undone.', delDupFolder: 'This game folder will be deleted from the drive: {path}. The library copy and its cache stay. This cannot be undone.',
@@ -2084,8 +2122,9 @@ var MSG = {
     iHint: 'Installs a package with the console\'s own installer. Base games are installed from their game sheet in the Library; patches and DLC found in the scan folders are listed here.',
     iNow: 'Installing now',
     upNext: 'Up next',
-    gPatches: 'Patches and DLC',
-    pdNone: 'No patch or DLC packages found in the scan folders.',
+    itPatches: 'Patches', itDlc: 'DLC',
+    patchNone: 'No patch packages found in the scan folders.',
+    dlcNone: 'No DLC packages found in the scan folders.',
     gAfter: 'After install',
     idel: 'Delete the .pkg after it installs',
     idelHint: 'Only once the console reports the install done.',
@@ -2164,13 +2203,13 @@ var MSG = {
     scanOffBanner: 'Сканирование отключено до перезапуска Kraken Mount, новые игры не добавляются. Включить его можно в разделе Настройки.',
     stopped: 'Kraken Mount остановлен. Чтобы запустить его снова, откройте плитку Kraken Mount.',
     prevFilter: 'Предыдущий фильтр (L2)', nextFilter: 'Следующий фильтр (R2)', sourceType: 'Тип источника',
-    kindAll: 'Все', kindFolders: 'Обычные', badgeFolder: 'Обычная',
+    kindAll: 'Все', kindFolders: 'Папка', badgeFolder: 'Папка',
     driveInternal: 'Внутренний', driveUsb: 'USB {n}', driveExt: 'Расширенный {n}',
     driveFree: 'свободно {free} из {total}',
     eject: 'Размонтировать', ejecting: 'Размонтирование...', ejectAria: 'Размонтировать {drive}', ejectTitle: 'Размонтировать {drive}?',
     ejectText: 'Не отключайте накопитель, пока операция не завершится. Игры с него пропадут из библиотеки.', ejected: '{drive} размонтирован. Теперь его можно отключить.', ejectFailed: 'Не удалось размонтировать {drive}: {reason}',
     stPending: 'Ожидает', stChecking: 'Проверка', stBuilding: 'Сборка', stReady: 'Готово',
-    stError: 'Ошибка', stDuplicate: 'Дубликат', running: 'Запущена',
+    stError: 'Ошибка', stDuplicate: 'Дубликат', stPackage: 'Не установлена', running: 'Запущена',
     statusRunning: '{status} · запущена',
     cardAria: '{name}, {type}, {status}', cardAriaRunning: '{name}, {type}, {status}, запущена',
     noGames: 'Игры не найдены.', noGamesType: 'Нет игр этого типа.',
@@ -2200,6 +2239,17 @@ var MSG = {
     rebuildText: 'Кеш будет собран заново. Пока сборка не закончится, игра недоступна.',
     rebuildYes: 'Пересобрать',
     deleteTitle: 'Удалить {name}?',
+    uninstall: 'Удалить с консоли',
+    unTitle: 'Удалить {name} с консоли?',
+    unText: 'Консоль удалит установленную игру ({size}) с накопителя {drive} вместе с патчем.',
+    unSaves: 'Сохранения останутся.',
+    unUndo: 'Это нельзя отменить.',
+    unBack: 'После удаления Kraken Mount вернёт {name} на домашний экран, запуск из {path}.',
+    unBackPs4: 'После удаления Kraken Mount вернёт {name} на домашний экран, запуск из {path} как фейк-установка.',
+    unNone: 'Регистрировать нечего: игра исчезнет с домашнего экрана.',
+    unYes: 'Удалить с консоли',
+    unYesDel: 'Удалить с консоли и стереть {n}',
+    unFailed: 'Не удалось удалить: {error}',
     deletePkg: 'Файл .pkg и его кеш будут удалены с накопителя: {path}. Это нельзя отменить.',
     deleteFolder: 'Папка игры и её кеш будут удалены с накопителя: {path}. Это нельзя отменить.',
     deleteImage: 'Файл образа и его кеш будут удалены с накопителя: {path}. Это нельзя отменить.', delDupImage: 'Этот файл образа будет удалён с накопителя: {path}. Копия в библиотеке и её кеш останутся. Это нельзя отменить.',
@@ -2246,7 +2296,7 @@ var MSG = {
     driveStats: 'занято {used} · свободно {free} · всего {total}', driveGames: 'Игр: {n} · {size}', driveNoGames: 'Нет игр',
     showGames: 'Показать игры', noDrives: 'Накопители не найдены.',
     hiddenTab: 'Скрытые', hide: 'Скрыть', unhide: 'Вернуть', hdUnhideAll: 'Вернуть все',
-    itRun: 'Выполняется', itKept: 'Уже установлено', irunNone: 'Сейчас ничего не устанавливается.', keptNone: 'Ни у одной установленной игры нет .pkg в папках сканирования.',
+    itRun: 'Выполняется', itKept: 'Установлено', irunNone: 'Сейчас ничего не устанавливается.', keptNone: 'Ни у одной установленной игры нет .pkg в папках сканирования.',
     hdDelText: 'Будет удалено с диска: {path}. Это нельзя отменить.', hdDelFailed: 'Не удалось удалить: {error}',
     dupTab: 'Дубликаты',
     hideDupText: 'Kraken Mount перестанет показывать эту копию: {path}. Копия из библиотеки останется; вернуть её можно на экране «Скрытые».', delDupPkg: 'Файл .pkg будет удалён с диска: {path}. Копия из библиотеки и её кеш останутся. Это нельзя отменить.', delDupFolder: 'Папка игры будет удалена с диска: {path}. Копия из библиотеки и её кеш останутся. Это нельзя отменить.',
@@ -2293,8 +2343,9 @@ var MSG = {
     iHint: 'Устанавливает пакет штатным установщиком консоли. Игры устанавливаются из своей карточки в Библиотеке; патчи и DLC из папок сканирования перечислены здесь.',
     iNow: 'Сейчас устанавливается',
     upNext: 'Далее',
-    gPatches: 'Патчи и DLC',
-    pdNone: 'В папках сканирования нет пакетов патчей или DLC.',
+    itPatches: 'Патчи', itDlc: 'DLC',
+    patchNone: 'В папках сканирования нет пакетов патчей.',
+    dlcNone: 'В папках сканирования нет пакетов DLC.',
     gAfter: 'После установки',
     idel: 'Удалять .pkg после установки',
     idelHint: 'Только когда консоль сообщит, что установка завершена.',
@@ -2408,13 +2459,13 @@ var MSG = {
     scanOffBanner: '扫描已关闭，直到 Kraken Mount 重启，不会添加新游戏。可在设置中重新开启。',
     stopped: 'Kraken Mount 已停止。打开 Kraken Mount 磁贴即可再次启动。',
     prevFilter: '上一个筛选 (L2)', nextFilter: '下一个筛选 (R2)', sourceType: '来源类型',
-    kindAll: '全部', kindFolders: '普通', badgeFolder: '普通',
+    kindAll: '全部', kindFolders: '文件夹', badgeFolder: '文件夹',
     driveInternal: '内部', driveUsb: 'USB {n}', driveExt: '扩展 {n}',
     driveFree: '可用 {free}，共 {total}',
     eject: '弹出', ejecting: '正在弹出...', ejectAria: '弹出 {drive}', ejectTitle: '弹出 {drive}？',
     ejectText: '完成前请保持驱动器连接。其中的游戏将从游戏库中移除。', ejected: '{drive} 已弹出，现在可以断开连接。', ejectFailed: '无法弹出 {drive}：{reason}',
     stPending: '等待中', stChecking: '检查中', stBuilding: '构建中', stReady: '就绪',
-    stError: '错误', stDuplicate: '重复', running: '运行中',
+    stError: '错误', stDuplicate: '重复', stPackage: '未安装', running: '运行中',
     statusRunning: '{status} · 运行中',
     cardAria: '{name}，{type}，{status}', cardAriaRunning: '{name}，{type}，{status}，运行中',
     noGames: '未找到游戏。', noGamesType: '没有此类型的游戏。',
@@ -2444,6 +2495,17 @@ var MSG = {
     rebuildText: '缓存将重新构建。完成前游戏不可用。',
     rebuildYes: '重建',
     deleteTitle: '删除 {name}？',
+    uninstall: '卸载',
+    unTitle: '卸载 {name}？',
+    unText: '主机将从 {drive} 删除已安装的游戏（{size}）及其补丁。',
+    unSaves: '存档会保留。',
+    unUndo: '此操作无法撤销。',
+    unBack: '卸载后，Kraken Mount 会将 {name} 重新放回主屏幕，从 {path} 运行。',
+    unBackPs4: '卸载后，Kraken Mount 会将 {name} 重新放回主屏幕，从 {path} 以伪安装方式运行。',
+    unNone: '没有可注册的副本：该游戏将从主屏幕消失。',
+    unYes: '卸载',
+    unYesDel: '卸载并删除 {n} 个',
+    unFailed: '卸载失败：{error}',
     deletePkg: '将从驱动器删除 .pkg 文件及其缓存：{path}。此操作无法撤销。',
     deleteFolder: '将从驱动器删除游戏文件夹及其缓存：{path}。此操作无法撤销。',
     deleteImage: '将从驱动器删除镜像文件及其缓存：{path}。此操作无法撤销。', delDupImage: '将从驱动器删除此镜像文件：{path}。游戏库中的副本及其缓存将保留。此操作无法撤销。',
@@ -2537,8 +2599,9 @@ var MSG = {
     iHint: '使用主机自带的安装程序安装软件包。基础游戏从媒体库中的游戏详情安装；扫描文件夹中找到的补丁和 DLC 列在这里。',
     iNow: '正在安装',
     upNext: '下一个',
-    gPatches: '补丁和 DLC',
-    pdNone: '扫描文件夹中没有找到补丁或 DLC 软件包。',
+    itPatches: '补丁', itDlc: 'DLC',
+    patchNone: '扫描文件夹中没有找到补丁软件包。',
+    dlcNone: '扫描文件夹中没有找到 DLC 软件包。',
     gAfter: '安装之后',
     idel: '安装完成后删除 .pkg',
     idelHint: '仅在主机报告安装完成之后。',
@@ -2652,13 +2715,13 @@ var MSG = {
     scanOffBanner: 'Der Scan ist bis zum Neustart von Kraken Mount aus, neue Spiele werden nicht hinzugefügt. In den Einstellungen wieder einschalten.',
     stopped: 'Kraken Mount wurde beendet. Öffnen Sie die Kachel Kraken Mount, um es erneut zu starten.',
     prevFilter: 'Vorheriger Filter (L2)', nextFilter: 'Nächster Filter (R2)', sourceType: 'Quelltyp',
-    kindAll: 'Alle', kindFolders: 'Einfach', badgeFolder: 'Einfach',
+    kindAll: 'Alle', kindFolders: 'Ordner', badgeFolder: 'Ordner',
     driveInternal: 'Intern', driveUsb: 'USB {n}', driveExt: 'Erweitert {n}',
     driveFree: '{free} von {total} frei',
     eject: 'Aushängen', ejecting: 'Wird ausgehängt...', ejectAria: '{drive} aushängen', ejectTitle: '{drive} aushängen?',
     ejectText: 'Lassen Sie das Laufwerk angeschlossen, bis der Vorgang abgeschlossen ist. Die Spiele darauf verschwinden aus der Bibliothek.', ejected: '{drive} ausgehängt. Sie können es jetzt trennen.', ejectFailed: '{drive} konnte nicht ausgehängt werden: {reason}',
     stPending: 'Ausstehend', stChecking: 'Wird geprüft', stBuilding: 'Wird erstellt', stReady: 'Bereit',
-    stError: 'Fehler', stDuplicate: 'Duplikat', running: 'Läuft',
+    stError: 'Fehler', stDuplicate: 'Duplikat', stPackage: 'Nicht installiert', running: 'Läuft',
     statusRunning: '{status} · läuft',
     cardAria: '{name}, {type}, {status}', cardAriaRunning: '{name}, {type}, {status}, läuft',
     noGames: 'Keine Spiele gefunden.', noGamesType: 'Keine Spiele dieses Typs.',
@@ -2688,6 +2751,17 @@ var MSG = {
     rebuildText: 'Der Cache wird neu erstellt. Bis dahin ist das Spiel nicht verfügbar.',
     rebuildYes: 'Neu erstellen',
     deleteTitle: '{name} löschen?',
+    uninstall: 'Deinstallieren',
+    unTitle: '{name} deinstallieren?',
+    unText: 'Die Konsole löscht das installierte Spiel ({size}) samt Patch von {drive}.',
+    unSaves: 'Spielstände bleiben erhalten.',
+    unUndo: 'Das lässt sich nicht rückgängig machen.',
+    unBack: 'Nach der Deinstallation legt Kraken Mount {name} wieder auf den Startbildschirm, gestartet von {path}.',
+    unBackPs4: 'Nach der Deinstallation legt Kraken Mount {name} wieder auf den Startbildschirm, gestartet von {path} als Fake-Installation.',
+    unNone: 'Nichts bleibt zum Registrieren: Das Spiel verschwindet vom Startbildschirm.',
+    unYes: 'Deinstallieren',
+    unYesDel: 'Deinstallieren und {n} löschen',
+    unFailed: 'Deinstallation fehlgeschlagen: {error}',
     deletePkg: 'Die .pkg-Datei und ihr Cache werden vom Laufwerk gelöscht: {path}. Das lässt sich nicht rückgängig machen.',
     deleteFolder: 'Der Spielordner und sein Cache werden vom Laufwerk gelöscht: {path}. Das lässt sich nicht rückgängig machen.',
     deleteImage: 'Die Image-Datei und ihr Cache werden vom Laufwerk gelöscht: {path}. Das lässt sich nicht rückgängig machen.', delDupImage: 'Diese Image-Datei wird vom Laufwerk gelöscht: {path}. Die Bibliothekskopie und ihr Cache bleiben. Das lässt sich nicht rückgängig machen.',
@@ -2734,7 +2808,7 @@ var MSG = {
     driveStats: '{used} belegt · {free} frei · {total} gesamt', driveGames: '{n} Spiele · {size}', driveNoGames: 'Keine Spiele',
     showGames: 'Spiele anzeigen', noDrives: 'Keine Laufwerke gefunden.',
     hiddenTab: 'Ausgeblendet', hide: 'Ausblenden', unhide: 'Einblenden', hdUnhideAll: 'Alle einblenden',
-    itRun: 'Läuft', itKept: 'Bereits installiert', irunNone: 'Gerade wird nichts installiert.', keptNone: 'Kein installiertes Spiel hat seine .pkg in den Scan-Ordnern.',
+    itRun: 'Läuft', itKept: 'Installiert', irunNone: 'Gerade wird nichts installiert.', keptNone: 'Kein installiertes Spiel hat seine .pkg in den Scan-Ordnern.',
     hdDelText: 'Wird vom Laufwerk gelöscht: {path}. Das lässt sich nicht rückgängig machen.', hdDelFailed: 'Löschen fehlgeschlagen: {error}',
     dupTab: 'Duplikate',
     hideDupText: 'Kraken Mount listet diese Kopie nicht mehr: {path}. Die Kopie aus der Bibliothek bleibt; einblenden über den Bildschirm „Ausgeblendet“.', delDupPkg: 'Diese .pkg-Datei wird vom Laufwerk gelöscht: {path}. Die Kopie aus der Bibliothek und ihr Cache bleiben. Das lässt sich nicht rückgängig machen.', delDupFolder: 'Dieser Spielordner wird vom Laufwerk gelöscht: {path}. Die Kopie aus der Bibliothek und ihr Cache bleiben. Das lässt sich nicht rückgängig machen.',
@@ -2781,8 +2855,9 @@ var MSG = {
     iHint: 'Installiert ein Paket mit dem Installer der Konsole. Basisspiele werden über ihr Spielblatt in der Bibliothek installiert; Patches und DLC aus den Scan-Ordnern stehen hier.',
     iNow: 'Wird gerade installiert',
     upNext: 'Als Nächstes',
-    gPatches: 'Patches und DLC',
-    pdNone: 'Keine Patch- oder DLC-Pakete in den Scan-Ordnern gefunden.',
+    itPatches: 'Patches', itDlc: 'DLC',
+    patchNone: 'Keine Patch-Pakete in den Scan-Ordnern gefunden.',
+    dlcNone: 'Keine DLC-Pakete in den Scan-Ordnern gefunden.',
     gAfter: 'Nach der Installation',
     idel: '.pkg nach der Installation löschen',
     idelHint: 'Erst wenn die Konsole die Installation als fertig meldet.',
@@ -2896,13 +2971,13 @@ var MSG = {
     scanOffBanner: 'El escaneo está desactivado hasta que Kraken Mount se reinicie, no se añaden juegos nuevos. Vuelve a activarlo en Ajustes.',
     stopped: 'Kraken Mount se ha detenido. Abre el icono de Kraken Mount para iniciarlo de nuevo.',
     prevFilter: 'Filtro anterior (L2)', nextFilter: 'Filtro siguiente (R2)', sourceType: 'Tipo de origen',
-    kindAll: 'Todos', kindFolders: 'Simples', badgeFolder: 'Simple',
+    kindAll: 'Todos', kindFolders: 'Carpeta', badgeFolder: 'Carpeta',
     driveInternal: 'Interno', driveUsb: 'USB {n}', driveExt: 'Ampliado {n}',
     driveFree: 'libre: {free} de {total}',
     eject: 'Desmontar', ejecting: 'Desmontando...', ejectAria: 'Desmontar {drive}', ejectTitle: '¿Desmontar {drive}?',
     ejectText: 'Mantén la unidad conectada hasta que termine. Sus juegos saldrán de la biblioteca.', ejected: '{drive} se desmontó. Ya puedes desconectar la unidad.', ejectFailed: 'No se pudo desmontar {drive}: {reason}',
     stPending: 'Pendiente', stChecking: 'Comprobando', stBuilding: 'Creando', stReady: 'Listo',
-    stError: 'Error', stDuplicate: 'Duplicado', running: 'En curso',
+    stError: 'Error', stDuplicate: 'Duplicado', stPackage: 'No instalado', running: 'En curso',
     statusRunning: '{status} · en curso',
     cardAria: '{name}, {type}, {status}', cardAriaRunning: '{name}, {type}, {status}, en curso',
     noGames: 'No se encontraron juegos.', noGamesType: 'No hay juegos de este tipo.',
@@ -2932,6 +3007,17 @@ var MSG = {
     rebuildText: 'La caché se creará de nuevo. El juego no estará disponible hasta que termine.',
     rebuildYes: 'Recrear',
     deleteTitle: '¿Eliminar {name}?',
+    uninstall: 'Desinstalar',
+    unTitle: '¿Desinstalar {name}?',
+    unText: 'La consola elimina el juego instalado ({size}) de {drive}, con su parche.',
+    unSaves: 'Las partidas guardadas se conservan.',
+    unUndo: 'Esto no se puede deshacer.',
+    unBack: 'Tras la desinstalación, Kraken Mount volverá a poner {name} en la pantalla de inicio, ejecutado desde {path}.',
+    unBackPs4: 'Tras la desinstalación, Kraken Mount volverá a poner {name} en la pantalla de inicio, ejecutado desde {path} como instalación falsa.',
+    unNone: 'No queda nada que registrar: el juego desaparece de la pantalla de inicio.',
+    unYes: 'Desinstalar',
+    unYesDel: 'Desinstalar y eliminar {n}',
+    unFailed: 'Error al desinstalar: {error}',
     deletePkg: 'El archivo .pkg y su caché se eliminarán de la unidad: {path}. No se puede deshacer.',
     deleteFolder: 'La carpeta del juego y su caché se eliminarán de la unidad: {path}. No se puede deshacer.',
     deleteImage: 'El archivo de imagen y su caché se eliminarán de la unidad: {path}. No se puede deshacer.', delDupImage: 'Este archivo de imagen se eliminará de la unidad: {path}. La copia de la biblioteca y su caché se conservan. No se puede deshacer.',
@@ -2978,7 +3064,7 @@ var MSG = {
     driveStats: '{used} usado · {free} libre · {total} en total', driveGames: '{n} juegos · {size}', driveNoGames: 'Sin juegos',
     showGames: 'Mostrar juegos', noDrives: 'No se encontraron unidades.',
     hiddenTab: 'Ocultos', hide: 'Ocultar', unhide: 'Mostrar', hdUnhideAll: 'Mostrar todos',
-    itRun: 'En curso', itKept: 'Ya instalado', irunNone: 'No se está instalando nada ahora.', keptNone: 'Ningún juego instalado tiene su .pkg en las carpetas de escaneo.',
+    itRun: 'En curso', itKept: 'Instalado', irunNone: 'No se está instalando nada ahora.', keptNone: 'Ningún juego instalado tiene su .pkg en las carpetas de escaneo.',
     hdDelText: 'Se eliminará de la unidad: {path}. No se puede deshacer.', hdDelFailed: 'No se pudo eliminar: {error}',
     dupTab: 'Duplicados',
     hideDupText: 'Kraken Mount dejará de mostrar esta copia: {path}. La copia de la biblioteca se queda; muéstrala de nuevo desde la pantalla Ocultos.', delDupPkg: 'Este archivo .pkg se eliminará de la unidad: {path}. La copia de la biblioteca y su caché se quedan. No se puede deshacer.', delDupFolder: 'Esta carpeta del juego se eliminará de la unidad: {path}. La copia de la biblioteca y su caché se quedan. No se puede deshacer.',
@@ -3025,8 +3111,9 @@ var MSG = {
     iHint: 'Instala un paquete con el instalador de la propia consola. Los juegos base se instalan desde su ficha en la Biblioteca; aquí aparecen los parches y DLC encontrados en las carpetas de escaneo.',
     iNow: 'Instalando ahora',
     upNext: 'A continuación',
-    gPatches: 'Parches y DLC',
-    pdNone: 'No hay paquetes de parches ni DLC en las carpetas de escaneo.',
+    itPatches: 'Parches', itDlc: 'DLC',
+    patchNone: 'No hay paquetes de parches en las carpetas de escaneo.',
+    dlcNone: 'No hay paquetes de DLC en las carpetas de escaneo.',
     gAfter: 'Tras instalar',
     idel: 'Borrar el .pkg cuando se instale',
     idelHint: 'Solo cuando la consola indique que la instalación terminó.',
@@ -3140,13 +3227,13 @@ var MSG = {
     scanOffBanner: "L'analyse est désactivée jusqu'au redémarrage de Kraken Mount, aucun nouveau jeu n'est ajouté. Réactivez-la dans les Paramètres.",
     stopped: 'Kraken Mount est arrêté. Ouvrez la vignette Kraken Mount pour le relancer.',
     prevFilter: 'Filtre précédent (L2)', nextFilter: 'Filtre suivant (R2)', sourceType: 'Type de source',
-    kindAll: 'Tous', kindFolders: 'Simples', badgeFolder: 'Simple',
+    kindAll: 'Tous', kindFolders: 'Dossier', badgeFolder: 'Dossier',
     driveInternal: 'Interne', driveUsb: 'USB {n}', driveExt: 'Étendu {n}',
     driveFree: '{free} libres sur {total}',
     eject: 'Démonter', ejecting: 'Démontage...', ejectAria: 'Démonter {drive}', ejectTitle: 'Démonter {drive} ?',
     ejectText: 'Laissez le disque branché jusqu\'à la fin. Ses jeux quittent la bibliothèque.', ejected: '{drive} est démonté. Vous pouvez le débrancher.', ejectFailed: 'Impossible de démonter {drive} : {reason}',
     stPending: 'En attente', stChecking: 'Vérification', stBuilding: 'Création', stReady: 'Prêt',
-    stError: 'Erreur', stDuplicate: 'Doublon', running: 'En cours',
+    stError: 'Erreur', stDuplicate: 'Doublon', stPackage: 'Non installé', running: 'En cours',
     statusRunning: '{status} · en cours',
     cardAria: '{name}, {type}, {status}', cardAriaRunning: '{name}, {type}, {status}, en cours',
     noGames: 'Aucun jeu trouvé.', noGamesType: 'Aucun jeu de ce type.',
@@ -3176,6 +3263,17 @@ var MSG = {
     rebuildText: "Le cache sera recréé. Le jeu est indisponible jusqu'à la fin.",
     rebuildYes: 'Recréer',
     deleteTitle: 'Supprimer {name} ?',
+    uninstall: 'Désinstaller',
+    unTitle: 'Désinstaller {name} ?',
+    unText: 'La console supprime le jeu installé ({size}) de {drive}, avec son patch.',
+    unSaves: 'Les sauvegardes sont conservées.',
+    unUndo: 'Cette action est irréversible.',
+    unBack: 'Après la désinstallation, Kraken Mount remet {name} sur l\'écran d\'accueil, lancé depuis {path}.',
+    unBackPs4: 'Après la désinstallation, Kraken Mount remet {name} sur l\'écran d\'accueil, lancé depuis {path} en fausse installation.',
+    unNone: 'Il ne reste rien à enregistrer : le jeu quitte l\'écran d\'accueil.',
+    unYes: 'Désinstaller',
+    unYesDel: 'Désinstaller et supprimer {n}',
+    unFailed: 'Échec de la désinstallation : {error}',
     deletePkg: 'Le fichier .pkg et son cache seront supprimés du disque : {path}. Action irréversible.',
     deleteFolder: 'Le dossier du jeu et son cache seront supprimés du disque : {path}. Action irréversible.',
     deleteImage: 'Le fichier image et son cache seront supprimés du disque : {path}. Action irréversible.', delDupImage: 'Ce fichier image sera supprimé du disque : {path}. La copie de la bibliothèque et son cache restent. Action irréversible.',
@@ -3222,7 +3320,7 @@ var MSG = {
     driveStats: '{used} utilisés · {free} libres · {total} au total', driveGames: '{n} jeux · {size}', driveNoGames: 'Aucun jeu',
     showGames: 'Afficher les jeux', noDrives: 'Aucun disque trouvé.',
     hiddenTab: 'Masqués', hide: 'Masquer', unhide: 'Réafficher', hdUnhideAll: 'Tout réafficher',
-    itRun: 'En cours', itKept: 'Déjà installé', irunNone: 'Rien n\'est en cours d\'installation.', keptNone: 'Aucun jeu installé n\'a son .pkg dans les dossiers analysés.',
+    itRun: 'En cours', itKept: 'Installé', irunNone: 'Rien n\'est en cours d\'installation.', keptNone: 'Aucun jeu installé n\'a son .pkg dans les dossiers analysés.',
     hdDelText: 'Sera supprimé du disque : {path}. Action irréversible.', hdDelFailed: 'Suppression impossible : {error}',
     dupTab: 'Doublons',
     hideDupText: 'Kraken Mount n\'affichera plus cette copie : {path}. La copie de la bibliothèque reste ; réaffichez-la depuis l\'écran Masqués.', delDupPkg: 'Ce fichier .pkg sera supprimé du disque : {path}. La copie de la bibliothèque et son cache restent. Action irréversible.', delDupFolder: 'Ce dossier de jeu sera supprimé du disque : {path}. La copie de la bibliothèque et son cache restent. Action irréversible.',
@@ -3269,8 +3367,9 @@ var MSG = {
     iHint: 'Installe un paquet avec l\'installateur de la console. Les jeux de base s\'installent depuis leur fiche dans la Bibliothèque ; les correctifs et DLC trouvés dans les dossiers analysés sont listés ici.',
     iNow: 'Installation en cours',
     upNext: 'Ensuite',
-    gPatches: 'Correctifs et DLC',
-    pdNone: 'Aucun paquet de correctif ou de DLC dans les dossiers analysés.',
+    itPatches: 'Correctifs', itDlc: 'DLC',
+    patchNone: 'Aucun paquet de correctif dans les dossiers analysés.',
+    dlcNone: 'Aucun paquet de DLC dans les dossiers analysés.',
     gAfter: 'Après l\'installation',
     idel: 'Supprimer le .pkg une fois installé',
     idelHint: 'Seulement quand la console signale l\'installation terminée.',
@@ -3384,13 +3483,13 @@ var MSG = {
     scanOffBanner: 'Kraken Mount を再起動するまでスキャンはオフです。新しいゲームは追加されません。設定で再びオンにできます。',
     stopped: 'Kraken Mount は停止しました。再び起動するには Kraken Mount タイルを開いてください。',
     prevFilter: '前のフィルター (L2)', nextFilter: '次のフィルター (R2)', sourceType: 'ソースの種類',
-    kindAll: 'すべて', kindFolders: 'プレーン', badgeFolder: 'プレーン',
+    kindAll: 'すべて', kindFolders: 'フォルダー', badgeFolder: 'フォルダー',
     driveInternal: '内蔵', driveUsb: 'USB {n}', driveExt: '拡張 {n}',
     driveFree: '空き {free} / {total}',
     eject: 'マウント解除', ejecting: '解除中...', ejectAria: '{drive} のマウントを解除', ejectTitle: '{drive} のマウントを解除しますか？',
     ejectText: '完了するまでドライブを接続したままにしてください。このドライブのゲームはライブラリから外れます。', ejected: '{drive} のマウントを解除しました。取り外せます。', ejectFailed: '{drive} のマウントを解除できませんでした: {reason}',
     stPending: '待機中', stChecking: '確認中', stBuilding: '作成中', stReady: '準備完了',
-    stError: 'エラー', stDuplicate: '重複', running: '実行中',
+    stError: 'エラー', stDuplicate: '重複', stPackage: '未インストール', running: '実行中',
     statusRunning: '{status} · 実行中',
     cardAria: '{name}、{type}、{status}', cardAriaRunning: '{name}、{type}、{status}、実行中',
     noGames: 'ゲームが見つかりません。', noGamesType: 'この種類のゲームはありません。',
@@ -3420,6 +3519,17 @@ var MSG = {
     rebuildText: 'キャッシュを作り直します。完了するまでゲームは使用できません。',
     rebuildYes: '再作成',
     deleteTitle: '{name} を削除しますか？',
+    uninstall: 'アンインストール',
+    unTitle: '{name} をアンインストールしますか？',
+    unText: '本体はインストール済みのゲーム（{size}）をパッチごと {drive} から削除します。',
+    unSaves: 'セーブデータは残ります。',
+    unUndo: 'この操作は元に戻せません。',
+    unBack: 'アンインストール後、Kraken Mount は {name} をホーム画面に戻し、{path} から起動します。',
+    unBackPs4: 'アンインストール後、Kraken Mount は {name} をホーム画面に戻し、{path} から偽インストールとして起動します。',
+    unNone: '登録するコピーが残っていません。ゲームはホーム画面から消えます。',
+    unYes: 'アンインストール',
+    unYesDel: 'アンインストールして {n} 件を削除',
+    unFailed: 'アンインストールに失敗しました：{error}',
     deletePkg: '.pkg ファイルとそのキャッシュをドライブから削除します: {path}。元に戻せません。',
     deleteFolder: 'ゲームフォルダーとそのキャッシュをドライブから削除します: {path}。元に戻せません。',
     deleteImage: 'イメージファイルとそのキャッシュをドライブから削除します: {path}。元に戻せません。', delDupImage: 'このイメージファイルをドライブから削除します: {path}。ライブラリのコピーとそのキャッシュは残ります。元に戻せません。',
@@ -3513,8 +3623,9 @@ var MSG = {
     iHint: '本体のインストーラーでパッケージをインストールします。ゲーム本体はライブラリのゲーム画面からインストールします。スキャンフォルダーで見つかったパッチと DLC はここに表示されます。',
     iNow: 'インストール中',
     upNext: '次',
-    gPatches: 'パッチと DLC',
-    pdNone: 'スキャンフォルダーにパッチや DLC のパッケージはありません。',
+    itPatches: 'パッチ', itDlc: 'DLC',
+    patchNone: 'スキャンフォルダーにパッチのパッケージはありません。',
+    dlcNone: 'スキャンフォルダーに DLC のパッケージはありません。',
     gAfter: 'インストール後',
     idel: 'インストール後に .pkg を削除',
     idelHint: '本体がインストール完了を報告した後だけです。',
@@ -3628,13 +3739,13 @@ var MSG = {
     scanOffBanner: 'A varredura está desativada até o Kraken Mount reiniciar, nenhum jogo novo é adicionado. Ative de novo em Configurações.',
     stopped: 'O Kraken Mount foi parado. Abra o bloco do Kraken Mount para iniciá-lo de novo.',
     prevFilter: 'Filtro anterior (L2)', nextFilter: 'Próximo filtro (R2)', sourceType: 'Tipo de origem',
-    kindAll: 'Todos', kindFolders: 'Simples', badgeFolder: 'Simples',
+    kindAll: 'Todos', kindFolders: 'Pasta', badgeFolder: 'Pasta',
     driveInternal: 'Interno', driveUsb: 'USB {n}', driveExt: 'Estendido {n}',
     driveFree: 'livre: {free} de {total}',
     eject: 'Desmontar', ejecting: 'Desmontando...', ejectAria: 'Desmontar {drive}', ejectTitle: 'Desmontar {drive}?',
     ejectText: 'Mantenha a unidade conectada até terminar. Os jogos dela saem da biblioteca.', ejected: 'Desmontagem de {drive} concluída. Você já pode desconectar a unidade.', ejectFailed: 'Não foi possível desmontar {drive}: {reason}',
     stPending: 'Pendente', stChecking: 'Verificando', stBuilding: 'Criando', stReady: 'Pronto',
-    stError: 'Erro', stDuplicate: 'Duplicado', running: 'Em execução',
+    stError: 'Erro', stDuplicate: 'Duplicado', stPackage: 'Não instalado', running: 'Em execução',
     statusRunning: '{status} · em execução',
     cardAria: '{name}, {type}, {status}', cardAriaRunning: '{name}, {type}, {status}, em execução',
     noGames: 'Nenhum jogo encontrado.', noGamesType: 'Nenhum jogo deste tipo.',
@@ -3664,6 +3775,17 @@ var MSG = {
     rebuildText: 'O cache será criado de novo. O jogo fica indisponível até terminar.',
     rebuildYes: 'Recriar',
     deleteTitle: 'Excluir {name}?',
+    uninstall: 'Desinstalar',
+    unTitle: 'Desinstalar {name}?',
+    unText: 'O console exclui o jogo instalado ({size}) de {drive}, com o patch.',
+    unSaves: 'Os saves ficam.',
+    unUndo: 'Isso não pode ser desfeito.',
+    unBack: 'Depois da desinstalação, o Kraken Mount coloca {name} de volta na tela inicial, executado de {path}.',
+    unBackPs4: 'Depois da desinstalação, o Kraken Mount coloca {name} de volta na tela inicial, executado de {path} como instalação falsa.',
+    unNone: 'Não sobra nada para registrar: o jogo sai da tela inicial.',
+    unYes: 'Desinstalar',
+    unYesDel: 'Desinstalar e excluir {n}',
+    unFailed: 'Falha ao desinstalar: {error}',
     deletePkg: 'O arquivo .pkg e o cache dele serão excluídos do drive: {path}. Não é possível desfazer.',
     deleteFolder: 'A pasta do jogo e o cache dela serão excluídos do drive: {path}. Não é possível desfazer.',
     deleteImage: 'O arquivo de imagem e o cache dele serão excluídos do drive: {path}. Não é possível desfazer.', delDupImage: 'Este arquivo de imagem será excluído do drive: {path}. A cópia da biblioteca e o cache dela permanecem. Não é possível desfazer.',
@@ -3710,7 +3832,7 @@ var MSG = {
     driveStats: '{used} usado · {free} livre · {total} no total', driveGames: '{n} jogos · {size}', driveNoGames: 'Nenhum jogo',
     showGames: 'Mostrar jogos', noDrives: 'Nenhuma unidade encontrada.',
     hiddenTab: 'Ocultos', hide: 'Ocultar', unhide: 'Reexibir', hdUnhideAll: 'Reexibir todos',
-    itRun: 'Em andamento', itKept: 'Já instalado', irunNone: 'Nada está sendo instalado agora.', keptNone: 'Nenhum jogo instalado tem o .pkg nas pastas de varredura.',
+    itRun: 'Em andamento', itKept: 'Instalado', irunNone: 'Nada está sendo instalado agora.', keptNone: 'Nenhum jogo instalado tem o .pkg nas pastas de varredura.',
     hdDelText: 'Será excluído da unidade: {path}. Não dá para desfazer.', hdDelFailed: 'Não foi possível excluir: {error}',
     dupTab: 'Duplicados',
     hideDupText: 'O Kraken Mount deixa de listar esta cópia: {path}. A cópia da biblioteca continua; reexiba-a na tela Ocultos.', delDupPkg: 'Este arquivo .pkg será excluído da unidade: {path}. A cópia da biblioteca e o cache dela continuam. Não dá para desfazer.', delDupFolder: 'Esta pasta do jogo será excluída da unidade: {path}. A cópia da biblioteca e o cache dela continuam. Não dá para desfazer.',
@@ -3757,8 +3879,9 @@ var MSG = {
     iHint: 'Instala um pacote com o instalador do próprio console. Jogos base são instalados pela ficha do jogo na Biblioteca; patches e DLC encontrados nas pastas de escaneamento aparecem aqui.',
     iNow: 'Instalando agora',
     upNext: 'A seguir',
-    gPatches: 'Patches e DLC',
-    pdNone: 'Nenhum pacote de patch ou DLC nas pastas de escaneamento.',
+    itPatches: 'Patches', itDlc: 'DLC',
+    patchNone: 'Nenhum pacote de patch nas pastas de escaneamento.',
+    dlcNone: 'Nenhum pacote de DLC nas pastas de escaneamento.',
     gAfter: 'Depois de instalar',
     idel: 'Apagar o .pkg depois de instalar',
     idelHint: 'Só quando o console informar que a instalação terminou.',
@@ -3872,13 +3995,13 @@ var MSG = {
     scanOffBanner: 'La scansione è disattivata fino al riavvio di Kraken Mount, non vengono aggiunti nuovi giochi. Riattivala nelle Impostazioni.',
     stopped: 'Kraken Mount è stato arrestato. Apri il riquadro Kraken Mount per avviarlo di nuovo.',
     prevFilter: 'Filtro precedente (L2)', nextFilter: 'Filtro successivo (R2)', sourceType: 'Tipo di sorgente',
-    kindAll: 'Tutti', kindFolders: 'Semplici', badgeFolder: 'Semplice',
+    kindAll: 'Tutti', kindFolders: 'Cartella', badgeFolder: 'Cartella',
     driveInternal: 'Interno', driveUsb: 'USB {n}', driveExt: 'Esteso {n}',
     driveFree: 'liberi {free} su {total}',
     eject: 'Smonta', ejecting: 'Smontaggio...', ejectAria: 'Smonta {drive}', ejectTitle: 'Smontare {drive}?',
     ejectText: 'Tieni l\'unità collegata finché non finisce. I suoi giochi escono dalla libreria.', ejected: 'Smontaggio di {drive} completato. Ora puoi scollegare l\'unità.', ejectFailed: 'Impossibile smontare {drive}: {reason}',
     stPending: 'In attesa', stChecking: 'Verifica', stBuilding: 'Creazione', stReady: 'Pronto',
-    stError: 'Errore', stDuplicate: 'Duplicato', running: 'In esecuzione',
+    stError: 'Errore', stDuplicate: 'Duplicato', stPackage: 'Non installato', running: 'In esecuzione',
     statusRunning: '{status} · in esecuzione',
     cardAria: '{name}, {type}, {status}', cardAriaRunning: '{name}, {type}, {status}, in esecuzione',
     noGames: 'Nessun gioco trovato.', noGamesType: 'Nessun gioco di questo tipo.',
@@ -3908,6 +4031,17 @@ var MSG = {
     rebuildText: 'La cache verrà creata di nuovo. Il gioco non è disponibile finché non termina.',
     rebuildYes: 'Ricrea',
     deleteTitle: 'Eliminare {name}?',
+    uninstall: 'Disinstalla',
+    unTitle: 'Disinstallare {name}?',
+    unText: 'La console elimina il gioco installato ({size}) da {drive}, con la sua patch.',
+    unSaves: 'I salvataggi restano.',
+    unUndo: 'Non si può annullare.',
+    unBack: 'Dopo la disinstallazione Kraken Mount rimette {name} nella schermata home, avviato da {path}.',
+    unBackPs4: 'Dopo la disinstallazione Kraken Mount rimette {name} nella schermata home, avviato da {path} come installazione fittizia.',
+    unNone: 'Non resta nulla da registrare: il gioco scompare dalla schermata home.',
+    unYes: 'Disinstalla',
+    unYesDel: 'Disinstalla ed elimina {n}',
+    unFailed: 'Disinstallazione non riuscita: {error}',
     deletePkg: "Il file .pkg e la sua cache verranno eliminati dall'unità: {path}. L'operazione non è reversibile.",
     deleteFolder: "La cartella del gioco e la sua cache verranno eliminate dall'unità: {path}. L'operazione non è reversibile.",
     deleteImage: "Il file immagine e la sua cache verranno eliminati dall'unità: {path}. L'operazione non è reversibile.", delDupImage: "Questo file immagine verrà eliminato dall'unità: {path}. La copia nella libreria e la sua cache restano. L'operazione non è reversibile.",
@@ -3954,7 +4088,7 @@ var MSG = {
     driveStats: '{used} usati · {free} liberi · {total} in totale', driveGames: '{n} giochi · {size}', driveNoGames: 'Nessun gioco',
     showGames: 'Mostra giochi', noDrives: 'Nessuna unità trovata.',
     hiddenTab: 'Nascosti', hide: 'Nascondi', unhide: 'Mostra', hdUnhideAll: 'Mostra tutti',
-    itRun: 'In corso', itKept: 'Già installato', irunNone: 'Al momento non si installa nulla.', keptNone: 'Nessun gioco installato ha il suo .pkg nelle cartelle di scansione.',
+    itRun: 'In corso', itKept: 'Installato', irunNone: 'Al momento non si installa nulla.', keptNone: 'Nessun gioco installato ha il suo .pkg nelle cartelle di scansione.',
     hdDelText: 'Verrà eliminato dal disco: {path}. Non si può annullare.', hdDelFailed: 'Impossibile eliminare: {error}',
     dupTab: 'Duplicati',
     hideDupText: 'Kraken Mount non mostrerà più questa copia: {path}. La copia della libreria resta; mostrala di nuovo dalla schermata Nascosti.', delDupPkg: 'Questo file .pkg verrà eliminato dal disco: {path}. La copia della libreria e la sua cache restano. Non si può annullare.', delDupFolder: 'Questa cartella del gioco verrà eliminata dal disco: {path}. La copia della libreria e la sua cache restano. Non si può annullare.',
@@ -4001,8 +4135,9 @@ var MSG = {
     iHint: 'Installa un pacchetto con l\'installer della console. I giochi base si installano dalla loro scheda nella Libreria; patch e DLC trovati nelle cartelle di scansione sono elencati qui.',
     iNow: 'Installazione in corso',
     upNext: 'Prossimo',
-    gPatches: 'Patch e DLC',
-    pdNone: 'Nessun pacchetto di patch o DLC nelle cartelle di scansione.',
+    itPatches: 'Patch', itDlc: 'DLC',
+    patchNone: 'Nessun pacchetto di patch nelle cartelle di scansione.',
+    dlcNone: 'Nessun pacchetto DLC nelle cartelle di scansione.',
     gAfter: 'Dopo l\'installazione',
     idel: 'Elimina il .pkg dopo l\'installazione',
     idelHint: 'Solo quando la console segnala l\'installazione completata.',
@@ -4116,13 +4251,13 @@ var MSG = {
     scanOffBanner: 'Kraken Mount를 다시 시작할 때까지 스캔이 꺼져 있어 새 게임이 추가되지 않습니다. 설정에서 다시 켤 수 있습니다.',
     stopped: 'Kraken Mount가 중지되었습니다. 다시 시작하려면 Kraken Mount 타일을 여세요.',
     prevFilter: '이전 필터 (L2)', nextFilter: '다음 필터 (R2)', sourceType: '소스 유형',
-    kindAll: '전체', kindFolders: '일반', badgeFolder: '일반',
+    kindAll: '전체', kindFolders: '폴더', badgeFolder: '폴더',
     driveInternal: '내장', driveUsb: 'USB {n}', driveExt: '확장 {n}',
     driveFree: '{total} 중 {free} 사용 가능',
     eject: '마운트 해제', ejecting: '해제 중...', ejectAria: '{drive} 마운트 해제', ejectTitle: '{drive} 마운트를 해제할까요?',
     ejectText: '완료될 때까지 드라이브를 연결해 두세요. 이 드라이브의 게임은 라이브러리에서 사라집니다.', ejected: '{drive} 마운트를 해제했습니다. 이제 분리해도 됩니다.', ejectFailed: '{drive} 마운트를 해제하지 못했습니다: {reason}',
     stPending: '대기 중', stChecking: '확인 중', stBuilding: '생성 중', stReady: '준비됨',
-    stError: '오류', stDuplicate: '중복', running: '실행 중',
+    stError: '오류', stDuplicate: '중복', stPackage: '설치 안 됨', running: '실행 중',
     statusRunning: '{status} · 실행 중',
     cardAria: '{name}, {type}, {status}', cardAriaRunning: '{name}, {type}, {status}, 실행 중',
     noGames: '게임을 찾을 수 없습니다.', noGamesType: '이 유형의 게임이 없습니다.',
@@ -4152,6 +4287,17 @@ var MSG = {
     rebuildText: '캐시가 다시 생성됩니다. 완료될 때까지 게임을 사용할 수 없습니다.',
     rebuildYes: '다시 생성',
     deleteTitle: '{name}을(를) 삭제할까요?',
+    uninstall: '제거',
+    unTitle: '{name}을(를) 제거할까요?',
+    unText: '콘솔이 설치된 게임({size})을 패치와 함께 {drive}에서 삭제합니다.',
+    unSaves: '저장 데이터는 남습니다.',
+    unUndo: '되돌릴 수 없습니다.',
+    unBack: '제거 후 Kraken Mount가 {name}을(를) 홈 화면에 다시 등록하며, {path}에서 실행됩니다.',
+    unBackPs4: '제거 후 Kraken Mount가 {name}을(를) 홈 화면에 다시 등록하며, {path}에서 가짜 설치로 실행됩니다.',
+    unNone: '등록할 사본이 남지 않습니다. 게임이 홈 화면에서 사라집니다.',
+    unYes: '제거',
+    unYesDel: '제거하고 {n}개 삭제',
+    unFailed: '제거 실패: {error}',
     deletePkg: '.pkg 파일과 캐시가 드라이브에서 삭제됩니다: {path}. 되돌릴 수 없습니다.',
     deleteFolder: '게임 폴더와 캐시가 드라이브에서 삭제됩니다: {path}. 되돌릴 수 없습니다.',
     deleteImage: '이미지 파일과 캐시가 드라이브에서 삭제됩니다: {path}. 되돌릴 수 없습니다.', delDupImage: '이 이미지 파일이 드라이브에서 삭제됩니다: {path}. 라이브러리 사본과 캐시는 유지됩니다. 되돌릴 수 없습니다.',
@@ -4198,7 +4344,7 @@ var MSG = {
     driveStats: '{used} 사용 · {free} 사용 가능 · 전체 {total}', driveGames: '게임 {n}개 · {size}', driveNoGames: '게임 없음',
     showGames: '게임 보기', noDrives: '드라이브를 찾을 수 없습니다.',
     hiddenTab: '숨김', hide: '숨기기', unhide: '숨김 해제', hdUnhideAll: '모두 숨김 해제',
-    itRun: '진행 중', itKept: '이미 설치됨', irunNone: '지금 설치 중인 항목이 없습니다.', keptNone: '스캔 폴더에 설치된 게임의 .pkg가 없습니다.',
+    itRun: '진행 중', itKept: '설치됨', irunNone: '지금 설치 중인 항목이 없습니다.', keptNone: '스캔 폴더에 설치된 게임의 .pkg가 없습니다.',
     hdDelText: '드라이브에서 삭제됩니다: {path}. 되돌릴 수 없습니다.', hdDelFailed: '삭제하지 못했습니다: {error}',
     dupTab: '중복',
     hideDupText: 'Kraken Mount가 이 사본을 더 이상 표시하지 않습니다: {path}. 라이브러리의 사본은 남습니다. 숨김 화면에서 숨김 해제할 수 있습니다.', delDupPkg: '이 .pkg 파일이 드라이브에서 삭제됩니다: {path}. 라이브러리의 사본과 캐시는 남습니다. 되돌릴 수 없습니다.', delDupFolder: '이 게임 폴더가 드라이브에서 삭제됩니다: {path}. 라이브러리의 사본과 캐시는 남습니다. 되돌릴 수 없습니다.',
@@ -4245,8 +4391,9 @@ var MSG = {
     iHint: '콘솔 자체 설치 프로그램으로 패키지를 설치합니다. 기본 게임은 라이브러리의 게임 화면에서 설치하고, 스캔 폴더에서 찾은 패치와 DLC는 여기에 표시됩니다.',
     iNow: '지금 설치 중',
     upNext: '다음',
-    gPatches: '패치 및 DLC',
-    pdNone: '스캔 폴더에 패치나 DLC 패키지가 없습니다.',
+    itPatches: '패치', itDlc: 'DLC',
+    patchNone: '스캔 폴더에 패치 패키지가 없습니다.',
+    dlcNone: '스캔 폴더에 DLC 패키지가 없습니다.',
     gAfter: '설치 후',
     idel: '설치 후 .pkg 삭제',
     idelHint: '콘솔이 설치 완료를 알린 뒤에만 삭제합니다.',
@@ -4360,13 +4507,13 @@ var MSG = {
     scanOffBanner: 'المسح متوقف حتى إعادة تشغيل Kraken Mount، ولن تُضاف ألعاب جديدة. أعد تشغيله من الإعدادات.',
     stopped: 'توقّف Kraken Mount. افتح لوحة Kraken Mount لتشغيله مرة أخرى.',
     prevFilter: 'الفلتر السابق (L2)', nextFilter: 'الفلتر التالي (R2)', sourceType: 'نوع المصدر',
-    kindAll: 'الكل', kindFolders: 'عادية', badgeFolder: 'عادي',
+    kindAll: 'الكل', kindFolders: 'مجلد', badgeFolder: 'مجلد',
     driveInternal: 'داخلي', driveUsb: 'USB {n}', driveExt: 'موسّع {n}',
     driveFree: 'متاح {free} من {total}',
     eject: 'إلغاء التركيب', ejecting: 'جارٍ إلغاء التركيب...', ejectAria: 'إلغاء تركيب {drive}', ejectTitle: 'إلغاء تركيب {drive}؟',
     ejectText: 'أبقِ محرك الأقراص متصلًا حتى تنتهي العملية. ستخرج ألعابه من المكتبة.', ejected: 'تم إلغاء تركيب {drive}. يمكنك فصله الآن.', ejectFailed: 'تعذّر إلغاء تركيب {drive}: {reason}',
     stPending: 'قيد الانتظار', stChecking: 'جارٍ الفحص', stBuilding: 'جارٍ الإنشاء', stReady: 'جاهز',
-    stError: 'خطأ', stDuplicate: 'مكرر', running: 'قيد التشغيل',
+    stError: 'خطأ', stDuplicate: 'مكرر', stPackage: 'غير مثبّت', running: 'قيد التشغيل',
     statusRunning: '{status} · قيد التشغيل',
     cardAria: '{name}، {type}، {status}', cardAriaRunning: '{name}، {type}، {status}، قيد التشغيل',
     noGames: 'لم يُعثر على ألعاب.', noGamesType: 'لا توجد ألعاب من هذا النوع.',
@@ -4396,6 +4543,17 @@ var MSG = {
     rebuildText: 'ستُنشأ الذاكرة المؤقتة من جديد. اللعبة غير متاحة حتى ينتهي ذلك.',
     rebuildYes: 'إعادة الإنشاء',
     deleteTitle: 'حذف {name}؟',
+    uninstall: 'إلغاء التثبيت',
+    unTitle: 'إلغاء تثبيت {name}؟',
+    unText: 'ستحذف وحدة التحكم اللعبة المثبتة ({size}) من {drive} مع التحديث الخاص بها.',
+    unSaves: 'تبقى الحفظات.',
+    unUndo: 'لا يمكن التراجع عن هذا.',
+    unBack: 'بعد إلغاء التثبيت يعيد Kraken Mount اللعبة {name} إلى الشاشة الرئيسية وتعمل من {path}.',
+    unBackPs4: 'بعد إلغاء التثبيت يعيد Kraken Mount اللعبة {name} إلى الشاشة الرئيسية وتعمل من {path} كتثبيت وهمي.',
+    unNone: 'لا يتبقى شيء للتسجيل: ستختفي اللعبة من الشاشة الرئيسية.',
+    unYes: 'إلغاء التثبيت',
+    unYesDel: 'إلغاء التثبيت وحذف {n}',
+    unFailed: 'فشل إلغاء التثبيت: {error}',
     deletePkg: 'سيُحذف ملف .pkg وذاكرته المؤقتة من المحرك: {path}. لا يمكن التراجع عن ذلك.',
     deleteFolder: 'سيُحذف مجلد اللعبة وذاكرته المؤقتة من المحرك: {path}. لا يمكن التراجع عن ذلك.',
     deleteImage: 'سيُحذف ملف الصورة وذاكرته المؤقتة من المحرك: {path}. لا يمكن التراجع عن ذلك.', delDupImage: 'سيُحذف ملف الصورة هذا من المحرك: {path}. تبقى نسخة المكتبة وذاكرتها المؤقتة. لا يمكن التراجع عن ذلك.',
@@ -4442,7 +4600,7 @@ var MSG = {
     driveStats: 'المستخدم {used} · المتاح {free} · الإجمالي {total}', driveGames: 'الألعاب: {n} · {size}', driveNoGames: 'لا توجد ألعاب',
     showGames: 'إظهار الألعاب', noDrives: 'لم يُعثر على محركات أقراص.',
     hiddenTab: 'المخفية', hide: 'إخفاء', unhide: 'إظهار', hdUnhideAll: 'إظهار الكل',
-    itRun: 'قيد التنفيذ', itKept: 'مثبّت بالفعل', irunNone: 'لا يُثبَّت شيء الآن.', keptNone: 'لا توجد حزمة ‎.pkg لأي لعبة مثبّتة في مجلدات الفحص.',
+    itRun: 'قيد التنفيذ', itKept: 'مثبّت', irunNone: 'لا يُثبَّت شيء الآن.', keptNone: 'لا توجد حزمة ‎.pkg لأي لعبة مثبّتة في مجلدات الفحص.',
     hdDelText: 'سيُحذف من القرص: {path}. لا يمكن التراجع عن ذلك.', hdDelFailed: 'تعذّر الحذف: {error}',
     dupTab: 'المكررة',
     hideDupText: 'سيتوقف Kraken Mount عن عرض هذه النسخة: {path}. تبقى نسخة المكتبة؛ يمكنك إظهارها من شاشة المخفية.', delDupPkg: 'سيُحذف ملف ‎.pkg هذا من القرص: {path}. تبقى نسخة المكتبة وذاكرتها المؤقتة. لا يمكن التراجع عن ذلك.', delDupFolder: 'سيُحذف مجلد اللعبة هذا من القرص: {path}. تبقى نسخة المكتبة وذاكرتها المؤقتة. لا يمكن التراجع عن ذلك.',
@@ -4489,8 +4647,9 @@ var MSG = {
     iHint: 'يثبّت حزمة بأداة التثبيت الخاصة بالجهاز. تُثبَّت الألعاب الأساسية من بطاقتها في المكتبة؛ وتظهر هنا التصحيحات والمحتوى الإضافي الموجودة في مجلدات الفحص.',
     iNow: 'قيد التثبيت الآن',
     upNext: 'التالي',
-    gPatches: 'التصحيحات والمحتوى الإضافي',
-    pdNone: 'لا توجد حزم تصحيحات أو محتوى إضافي في مجلدات الفحص.',
+    itPatches: 'التصحيحات', itDlc: 'المحتوى الإضافي',
+    patchNone: 'لا توجد حزم تصحيحات في مجلدات الفحص.',
+    dlcNone: 'لا توجد حزم محتوى إضافي في مجلدات الفحص.',
     gAfter: 'بعد التثبيت',
     idel: 'حذف ملف .pkg بعد تثبيته',
     idelHint: 'فقط بعد أن يبلّغ الجهاز باكتمال التثبيت.',
@@ -4698,11 +4857,13 @@ var KINDS = [
   { id: 'all', key: 'kindAll' }, { id: 'pkg', label: 'FPKG' }, { id: 'installed', key: 'kindInstalled' },
   { id: 'zstd', label: 'ZSTD' },
   { id: 'lz4', label: 'LZ4' }, { id: 'folder', key: 'kindFolders' }, { id: 'image', key: 'kindImages' },
-  { id: 'duplicate', key: 'dupTab' }
+  { id: 'ps4', label: 'PS4' }, { id: 'duplicate', key: 'dupTab' }
 ];
 // The grid's filter: Duplicates lists only the copies a library title beat; the others list them too.
 function inFilter(g) {
   if (filter === 'duplicate') return g.status === 'duplicate';
+  // PS4: every CUSA title, whatever its source (folder, image, installed, a .pkg to install).
+  if (filter === 'ps4') return !!g.ps4;
   return filter === 'all' || gameKind(g) === filter;
 }
 // The view lives in the address (#library?kind=lz4&drive=/mnt/usb0&q=god&game=PPSA02530) via replaceState.
@@ -4740,7 +4901,8 @@ function restoreNav() {
   saveNav();
 }
 function kindLabel(kind) { return kind.key ? t(kind.key) : kind.label; }
-var LABEL = { pending: 'stPending', checking: 'stChecking', building: 'stBuilding', ready: 'stReady', error: 'stError', duplicate: 'stDuplicate' };
+var LABEL = { pending: 'stPending', checking: 'stChecking', building: 'stBuilding', ready: 'stReady', error: 'stError', duplicate: 'stDuplicate',
+  package: 'stPackage' };
 function statusLabel(s) { return t(LABEL[s] || LABEL.pending); }
 
 function el(tag, cls, value) {
@@ -4798,7 +4960,8 @@ async function startPayload() {
   finally { clearTimeout(abortTimer); }
 }
 
-function gameId(g) { return g.title_id + (g.status === 'duplicate' ? '|' + g.path : ''); }
+// A PS4 .pkg card (install_only) shares its title id with the title's other copies, as a duplicate does.
+function gameId(g) { return g.title_id + (g.status === 'duplicate' || g.install_only ? '|' + g.path : ''); }
 function findGame(id) {
   var games = state && Array.isArray(state.games) ? state.games : [];
   for (var i = 0; i < games.length; i++) if (games[i] && gameId(games[i]) === id) return games[i];
@@ -4806,7 +4969,7 @@ function findGame(id) {
 }
 function gameKind(g) {
   if (g.image) return 'image';
-  if (g.kind === 'pkg') return 'pkg';
+  if (g.kind === 'pkg' || g.kind === 'ps4pkg') return 'pkg';
   if (g.kind === 'installed') return 'installed';
   if (g.packing === 'lz4' || g.packing === 'zstd') return g.packing;
   return 'folder';
@@ -4835,7 +4998,7 @@ function setQuery(q) {
   saveNav();
 }
 function gameSub(g) { return g.title_id + (g.version ? ' · ' + g.version : ''); }
-function isRunning(g) { return state && Array.isArray(state.running) && state.running.indexOf(g.title_id) >= 0; }
+function isRunning(g) { return !g.install_only && !!state && Array.isArray(state.running) && state.running.indexOf(g.title_id) >= 0; }
 function driveLabel(mount) {
   if (mount === '/data') return t('driveInternal');
   // ponytail: the same names storage::drives() sends as `label`, built here so they translate.
@@ -4893,11 +5056,12 @@ function updateCover(c, g) {
 }
 
 function renderChips(games) {
-  var counts = { all: 0, pkg: 0, installed: 0, folder: 0, lz4: 0, zstd: 0, image: 0, duplicate: 0 };
+  var counts = { all: 0, pkg: 0, installed: 0, folder: 0, lz4: 0, zstd: 0, image: 0, ps4: 0, duplicate: 0 };
   games.forEach(function (g) {
     if (!g || !g.title_id) return;
     counts.all++;
     counts[gameKind(g)]++;
+    if (g.ps4) counts.ps4++;
     if (g.status === 'duplicate') counts.duplicate++;
   });
   // A chip shows only while it has games (All always): the last one gone while it is chosen, back to All.
@@ -5773,10 +5937,17 @@ $('flfilter').oninput = function () { flFilter = this.value; renderFiles(filesDa
 $('flfilter').onkeydown = function (e) {
   if ((e.key || KEYS[e.keyCode]) === 'Escape' && this.value) { e.stopPropagation(); this.value = ''; flFilter = ''; renderFiles(filesData); }
 };
+// A finished job (done, cancelled) leaves after 4 s; an error stays. The server keeps the last job,
+// so the id it had is remembered; one that ended before the tab's first poll leaves at once.
+var flJobGone = null, flJobTimer = null, flJobFirst = true;
 function renderFilesJob() {
   var j = filesJob;
-  $('fljob').hidden = !j;
-  if (!j) return;
+  if (j && (j.state === 'done' || j.state === 'cancelled') && flJobGone !== j.id && !flJobTimer) {
+    var id = j.id;
+    flJobTimer = setTimeout(function () { flJobTimer = null; flJobGone = id; renderFilesJob(); }, 4000);
+  }
+  $('fljob').hidden = !j || flJobGone === j.id;
+  if ($('fljob').hidden) return;
   var run = j.state === 'running', pct = j.total_bytes ? j.done_bytes / j.total_bytes : j.total_files ? j.done_files / j.total_files : 0;
   pct = Math.max(0, Math.min(100, Math.floor(pct * 100)));
   if (j.state === 'done') pct = 100;
@@ -5797,6 +5968,8 @@ async function pollFilesJob() {
   try {
     var r = await fetch('/api/files/job');
     if (r.ok) filesJob = await r.json();
+    if (r.ok && flJobFirst && filesJob && filesJob.state !== 'running') flJobGone = filesJob.id;
+    if (r.ok) flJobFirst = false;
   } catch (e) { setBanner('offline', true); }
   renderFilesJob();
   // Two overlapping calls (setView, startFilesJob) must not leave two timer chains.
@@ -5919,7 +6092,7 @@ function verLess(a, b) {
 // The sheet button of an FPKG game: Install, Update (an older copy is installed), Reinstall (the last
 // try failed), or the job's state, which opens the Install screen.
 function installAction(g) {
-  if (g.kind !== 'pkg') return null;
+  if (g.kind !== 'pkg' && g.kind !== 'ps4pkg') return null;
   var st = instState(g.path);
   if (st === 'current') return { text: t('installingPct', { p: instPercent() }), open: true };
   if (st === 'queued') return { text: t('iQueued'), open: true };
@@ -5931,7 +6104,7 @@ function installAction(g) {
 }
 // The card pill of an FPKG game while it installs, waits in the queue or after a failed install.
 function installPill(g) {
-  if (g.kind !== 'pkg') return null;
+  if (g.kind !== 'pkg' && g.kind !== 'ps4pkg') return null;
   var st = instState(g.path);
   if (st === 'current') return { cls: 'building', text: t('installingPct', { p: instPercent() }) };
   if (st === 'queued') return { cls: 'checking', text: t('iQueued') };
@@ -5944,24 +6117,27 @@ function instName(row) {
     if (list[i].id === row.id || list[i].path === row.id) return list[i].name || gameName(list[i]);
   return String(row.id || '?').split('/').pop();
 }
+// The lists this call fetched (also when a newer call superseded it), or null when the fetch failed.
 async function loadInstall() {
   var req = ++instReq;
   try {
     var r = await fetch('/api/install', { cache: 'no-store' });
     if (!r.ok) throw new Error((await r.text()) || 'HTTP ' + r.status);
     var v = await r.json();
-    if (req !== instReq) return;
+    if (req !== instReq) return v && typeof v === 'object' ? v : null;
     inst = v && typeof v === 'object' ? v : null;
     if (instLoadErr) { instLoadErr = false; live($('imsg'), null); }
   } catch (e) {
-    if (req !== instReq) return;
+    if (req !== instReq) return null;
     var why = e.message;
     instLoadErr = true;
     live($('imsg'), function () { return t('iLoadFailed', { error: why }); });
+    v = null;
   }
   renderInstall();
   renderGrid(allGames());
   if (modalOpen()) renderModal();
+  return inst && v ? inst : null;
 }
 // Rail item: shown while an install runs, something is listed (count) or its screen is open.
 function renderInstallTab() {
@@ -5982,15 +6158,22 @@ function syncInstall() {
   if (want) loadInstall();
 }
 // One list of rows; rebuilt when a row changes, keeping the focused button by its data-id.
+// Open stacks by list and title id; a stack holding the running or a queued install opens by itself.
+var instOpen = {};
+// The library's name of a title (a DLC row's own name is the DLC's).
+function titleName(tid, fallback) {
+  var g = allGames().filter(function (x) { return x.title_id === tid; })[0];
+  return g ? gameName(g) : fallback;
+}
 function instRows(box, views, cls, onclick) {
-  var sig = JSON.stringify(views), focus = document.activeElement;
+  var sig = JSON.stringify(views) + JSON.stringify(instOpen), focus = document.activeElement;
   var had = box.contains(focus) ? focus.getAttribute('data-id') : box._had != null && noFocus() ? box._had : null;
   if (box._sig === sig) return;
   box._sig = sig;
   box._had = null;
   box.textContent = '';
-  views.forEach(function (v) {
-    var row = el('div', 'bprow'), name = el('div', 'bpname'), b = el('button', 'small ' + cls, v.btn);
+  var add = function (v, stacked) {
+    var row = el('div', 'bprow' + (stacked ? ' instk' : '')), name = el('div', 'bpname'), b = el('button', 'small ' + cls, v.btn);
     name.appendChild(el('b', null, v.name));
     name.appendChild(el('span', null, v.sub));
     row.appendChild(name);
@@ -6005,16 +6188,69 @@ function instRows(box, views, cls, onclick) {
     b.onclick = function () { onclick(v, b); };
     row.appendChild(b);
     box.appendChild(row);
+  };
+  // Two or more packages of one title: a stack with their count, opened by a press.
+  var groups = [], by = {};
+  views.forEach(function (v) { var k = v.tid || v.id; if (!by[k]) groups.push(by[k] = []); by[k].push(v); });
+  groups.forEach(function (g) {
+    if (g.length < 2) { add(g[0]); return; }
+    var key = box.id + '|' + g[0].tid, open = instOpen[key] != null ? instOpen[key] : g.some(function (v) { return v.busy; });
+    var row = el('div', 'bprow'), head = el('button', 'bpname');
+    head.type = 'button';
+    head.setAttribute('data-id', 'stack:' + g[0].tid);
+    head.setAttribute('aria-expanded', String(open));
+    head.appendChild(el('b', null, (open ? '▾ ' : '▸ ') + titleName(g[0].tid, g[0].name)));
+    head.appendChild(el('span', null, g[0].tid));
+    head.onclick = function () { instOpen[key] = !open; renderInstall(); };
+    row.appendChild(head);
+    row.appendChild(el('span', 'pdkind', String(g.length)));
+    box.appendChild(row);
+    if (open) g.forEach(function (v) { add(v, true); });
   });
   if (had == null) return;
   var list = driveButtons('install'), back = list.filter(function (b) { return b.getAttribute('data-id') === had; })[0] || list[0];
   if (back) back.focus(); else focusRail();
 }
+// The rows installing now and queued first (in queue order), then the rest as listed.
+function pinned(rows) {
+  var at = function (r) {
+    var id = r.path || r.id, st = instState(id);
+    if (st === 'current') return -1;
+    if (st !== 'queued') return 1e9;
+    return instQueue().map(function (x) { return x.id; }).indexOf(id);
+  };
+  return rows.map(function (r, i) { return [at(r), i, r]; })
+    .sort(function (x, y) { return x[0] - y[0] || x[1] - y[1]; }).map(function (x) { return x[2]; });
+}
+// Patch or DLC rows for instRows; a patch needs its game installed first.
+function instList(rows, res) {
+  return pinned(rows).map(function (r) {
+    var st = instState(r.id), out = res[r.id], needs = r.kind === 'patch' && !tidInstalled(r.title_id);
+    return { id: r.id, tid: r.title_id, busy: !!st, name: r.name || r.title_id, sub: [r.title_id, r.version, driveLabel(r.drive)].filter(Boolean).join(' · '),
+      kind: ikindLabel(r.kind), size: fmtSize(r.size), disabled: needs || !!st, err: instFailed(out),
+      why: needs ? t('installGameFirst') : out === 'cancelled' ? t('iCancelled') : instFailed(out) ? t('installFailed', { error: out }) : '',
+      btn: t(st === 'current' ? 'phInstall' : st === 'queued' ? 'iQueued' : 'install') };
+  });
+}
+// Off until the lists are back (a second press would answer 409 "already queued"); a row rebuilt
+// meanwhile has a new button, so this one is only re-enabled when the row stayed the same.
+// A disabled button drops focus: _had makes the rebuild (instRows) or this callback put it back.
+function instPress(box) {
+  return function (x, b) {
+    if (document.activeElement === b) box._had = x.id;
+    b.disabled = true;
+    instPost('/api/install', x.id).then(function () {
+      b.disabled = !!x.disabled;
+      if (box._had !== x.id) return;
+      box._had = null;
+      if (!b.disabled && document.body.contains(b) && noFocus()) b.focus();
+    });
+  };
+}
 function renderInstall() {
   renderInstallTab();
   var v = inst || {}, c = v.current, q = instQueue(), res = instResults(), p = instPercent();
-  $('ijob').hidden = !c && !q.length;
-  each('#ijob .ijob-head, #ijob .ibar, #ijob .ijob-nums', function (n) { n.hidden = !c; });
+  $('ijob').hidden = !c;
   if (c) {
     setText($('iname'), c.name || c.title_id || c.id);
     setText($('isub'), (c.title_id ? c.title_id + ' · ' : '') + ikindLabel(c.kind));
@@ -6025,49 +6261,56 @@ function renderInstall() {
     setText($('ipct'), c.error ? '' : p + '%');
   }
   $('iqueue').hidden = !q.length;
-  setText($('iqlist'), q.map(instName).join(', '));
-  var pd = (Array.isArray(v.installable) ? v.installable : []).map(function (r) {
-    var st = instState(r.id), out = res[r.id], needs = r.kind === 'patch' && !tidInstalled(r.title_id);
-    return { id: r.id, name: r.name || r.title_id, sub: [r.title_id, r.version, driveLabel(r.drive)].filter(Boolean).join(' · '),
-      kind: ikindLabel(r.kind), size: fmtSize(r.size), disabled: needs || !!st, err: instFailed(out),
-      why: needs ? t('installGameFirst') : out === 'cancelled' ? t('iCancelled') : instFailed(out) ? t('installFailed', { error: out }) : '',
-      btn: t(st === 'current' ? 'phInstall' : st === 'queued' ? 'iQueued' : 'install') };
+  var known = (v.installable || []).concat(v.kept || []);
+  var qv = q.map(function (x) {
+    var r = known.filter(function (y) { return y.id === x.id; })[0] || {};
+    return { name: instName(x), sub: [r.title_id, r.version].filter(Boolean).join(' · '), kind: r.kind ? ikindLabel(r.kind) : '', size: r.size ? fmtSize(r.size) : '' };
   });
-  // Off until the lists are back (a second press would answer 409 "already queued"); a row rebuilt
-  // meanwhile has a new button, so this one is only re-enabled when the row stayed the same.
-  // A disabled button drops focus: _had makes the rebuild (instRows) or this callback put it back.
-  instRows($('pdlist'), pd, 'primary', function (x, b) {
-    var box = $('pdlist');
-    if (document.activeElement === b) box._had = x.id;
-    b.disabled = true;
-    instPost('/api/install', x.id).then(function () {
-      b.disabled = !!x.disabled;
-      if (box._had !== x.id) return;
-      box._had = null;
-      if (!b.disabled && document.body.contains(b) && noFocus()) b.focus();
+  var qsig = JSON.stringify(qv);
+  if ($('iqlist')._sig !== qsig) {
+    $('iqlist')._sig = qsig;
+    $('iqlist').textContent = '';
+    qv.forEach(function (x) {
+      var row = el('div', 'bprow'), name = el('div', 'bpname');
+      name.appendChild(el('b', null, x.name));
+      name.appendChild(el('span', null, x.sub));
+      row.appendChild(name);
+      row.appendChild(el('span', 'pdkind', x.kind));
+      row.appendChild(el('span', 'pdsize', x.size));
+      $('iqlist').appendChild(row);
     });
-  });
-  $('pdempty').hidden = !!pd.length;
-  var kept = (Array.isArray(v.kept) ? v.kept : []).map(function (r) {
-    return { id: r.path || r.id, name: r.name || r.title_id, sub: r.title_id + ' · ' + t('installedWord'),
+  }
+  // Patches and DLC, each in its tab; a PS4 base .pkg has its card in the Library instead.
+  var rows = Array.isArray(v.installable) ? v.installable : [];
+  var patches = instList(rows.filter(function (r) { return r.kind === 'patch'; }), res);
+  var dlcs = instList(rows.filter(function (r) { return r.kind === 'dlc'; }), res);
+  instRows($('patchlist'), patches, 'primary', instPress($('patchlist')));
+  instRows($('dlclist'), dlcs, 'primary', instPress($('dlclist')));
+  $('patchempty').hidden = !!patches.length;
+  $('dlcempty').hidden = !!dlcs.length;
+  var kept = pinned(Array.isArray(v.kept) ? v.kept : []).map(function (r) {
+    return { id: r.path || r.id, tid: r.title_id, name: r.name || r.title_id, sub: r.title_id + ' · ' + t('installedWord'),
       kind: ikindLabel(r.kind), path: r.path || r.id, size: fmtSize(r.size), btn: t('delPkg') };
   });
   instRows($('keptlist'), kept, 'danger', askDeleteSource);
   $('keptnone').hidden = !!kept.length;
-  renderItabs(!!c || q.length > 0, pd.length, kept.length);
+  renderItabs((c ? 1 : 0) + q.length, patches.length, dlcs.length, kept.length);
   var cache = (state && state.cache) || {};
   setText($('idelhint'), t('idelHint') + ' ' + t('idelFree', { free: gb(cache.free) }));
   if (cfg) $('i_del').checked = cfg.install_delete_source === true;
 }
 // The Install screen's tabs: Running (with the After install switch) until another is chosen.
 var itab = 'run';
-function renderItabs(running, npd, nkept) {
+// nrun: the install running now plus the queue.
+function renderItabs(nrun, npatch, ndlc, nkept) {
   var cur = itab;
   each('#itabs .seg-opt', function (b) { b.setAttribute('aria-pressed', String(b.getAttribute('data-itab') === cur)); });
   each('#install .ipane', function (p) { p.hidden = p.getAttribute('data-ipane') !== cur; });
-  setText($('itab-pd-n'), npd);
+  setText($('itab-run-n'), nrun);
+  setText($('itab-patch-n'), npatch);
+  setText($('itab-dlc-n'), ndlc);
   setText($('itab-kept-n'), nkept);
-  $('irunnone').hidden = running;
+  $('irunnone').hidden = nrun > 0;
 }
 each('#itabs .seg-opt', function (b) {
   b.onclick = function () { itab = b.getAttribute('data-itab'); renderInstall(); };
@@ -6132,8 +6375,8 @@ function makeCard(id) {
   info.appendChild(sub);
   button.appendChild(info);
   var status = el('span', 'status-pill'), running = el('span', 'running-pill');
-  button.appendChild(status);
-  button.appendChild(running);
+  info.appendChild(status);
+  info.appendChild(running);
   return { el: button, cover: cover, name: name, sub: sub, status: status, running: running };
 }
 function updateCard(c, g) {
@@ -6235,14 +6478,15 @@ function renderModal() {
   var st = $('m-status');
   setText(st, status);
   st.className = 'tag m-status' + (g.status === 'ready' ? ' green' : '');
-  setText($('m-type'), installed ? t(g.retail ? 'typeInstRetail' : 'typeInstFpkg') : badgeText(g) + ' (' + g.kind + ')');
+  setText($('m-type'), installed ? t(g.retail ? 'typeInstRetail' : 'typeInstFpkg') : badgeText(g) + (g.kind === 'ps4pkg' ? ' (PS4 fake install)' : ' (' + g.kind + ')'));
   // [label, value, kind]: 'mono' for paths, 'wide' for a full-row path; two columns, row by row.
   // A duplicate uses the library copy's cache: no cache rows.
-  var dup = g.status === 'duplicate';
-  var rows = [[t(installed ? 'fInstalledOn' : 'fDrive'), driveLabel(g.drive)], [t('fBackport'), backport]];
-  if (!dup) rows.push([t('fCacheSize'), fmtSize(g.cache_size)], [t('fCacheBuilt'), fmtTime(g.cache_built)]);
+  var dup = g.status === 'duplicate', only = !!g.install_only;
+  var rows = [[t(installed ? 'fInstalledOn' : 'fDrive'), driveLabel(g.drive)]];
+  if (!only) rows.push([t('fBackport'), backport]);
+  if (!dup && !only) rows.push([t('fCacheSize'), fmtSize(g.cache_size)], [t('fCacheBuilt'), fmtTime(g.cache_built)]);
   rows.push([t('fPath'), g.image || g.path || '—', 'mono']);
-  if (!dup) rows.push([t('fCachePath'), (state.cache && state.cache.path ? state.cache.path : '/data/krakenmount/caches') + '/' + g.title_id, 'mono']);
+  if (!dup && !only) rows.push([t('fCachePath'), (state.cache && state.cache.path ? state.cache.path : '/data/krakenmount/caches') + '/' + g.title_id, 'mono']);
   // Kraken sources of an installed title are listed under it (the installed copy wins).
   if (installed) allGames().forEach(function (d) {
     if (d.title_id === g.title_id && d.status === 'duplicate') rows.push([t('fAlsoFound'), d.path + ' ' + t('alsoFoundWhy'), 'wide']);
@@ -6263,7 +6507,7 @@ function renderModal() {
   }
   setText($('m-err'), modalActionError || g.error || (g.crash ? t('crashHint') : ''));
   // An FPKG: the last install's error.
-  var res = g.kind === 'pkg' ? instResults()[g.path] : '', note = $('m-note');
+  var res = gameKind(g) === 'pkg' ? instResults()[g.path] : '', note = $('m-note');
   var noteText = instFailed(res) ? t('installFailed', { error: res }) : '';
   note.hidden = !noteText;
   note.className = 'm-note err';
@@ -6272,12 +6516,18 @@ function renderModal() {
   mi.hidden = !act;
   if (act) setText(mi, act.text);
   mi.disabled = !!mi._busy;
-  $('m-rebuild').hidden = $('m-hide').hidden = $('m-delete').hidden = installed;
+  $('m-rebuild').hidden = $('m-hide').hidden = $('m-delete').hidden = installed || only;
+  $('m-play').hidden = only;
   // A retail install starts only from its disc: no buttons, the disc card instead.
   var retail = installed && !!g.retail, running = isRunning(g);
   // While the game runs Play is Close game (a retail install shows only that button then).
-  $('m-btns').hidden = retail && !running;
-  $('m-report').hidden = retail;
+  // A retail install keeps the row for Uninstall alone (Play only while the game runs).
+  $('m-btns').hidden = false;
+  $('m-play').hidden = only || (retail && !running);
+  var mu = $('m-uninstall');
+  mu.hidden = only || dup || !(installed || /^\/user\/app\//.test(g.path || ''));
+  mu.disabled = running || !!state.paused || !!mu._busy;
+  $('m-report').hidden = retail || only;
   setText($('m-play'), t(running ? 'closeGame' : 'play'));
   $('m-disc').hidden = !retail;
   // A duplicate: Delete and Hide send its path and act on that copy only (web.rs delete_duplicate);
@@ -6358,8 +6608,11 @@ function openModal(id, fromCard) {
   renderSizes(null);
   sizesRequest++;
   var g = findGame(id);
-  legendText('sizesLoading');
-  loadSizes(g.title_id, sizesRequest, g.status === 'duplicate' ? g.path : null);
+  if (g.install_only) renderSizes({ game: g.size });
+  else {
+    legendText('sizesLoading');
+    loadSizes(g.title_id, sizesRequest, g.status === 'duplicate' ? g.path : null);
+  }
   $('m-close').focus();
 }
 $('m-close').onclick = closeModal;
@@ -6474,7 +6727,7 @@ $('m-delete').onclick = function () {
   if (!g) return;
   var tid = g.title_id;
   var dup = g.status === 'duplicate';
-  ask(t('deleteTitle', { name: gameName(g) }), t(g.image ? (dup ? 'delDupImage' : 'deleteImage') : g.kind === 'pkg' ? (dup ? 'delDupPkg' : 'deletePkg')
+  ask(t('deleteTitle', { name: gameName(g) }), t(g.image ? (dup ? 'delDupImage' : 'deleteImage') : gameKind(g) === 'pkg' ? (dup ? 'delDupPkg' : 'deletePkg')
     : (dup ? 'delDupFolder' : 'deleteFolder'), { path: g.image || g.path }),
     t('delete'), async function () {
       try {
@@ -6501,6 +6754,9 @@ function closeConfirm() {
   else focusChip();
 }
 function ask(title, message, yes, fn) {
+  $('cextra').hidden = true;
+  $('cextra').textContent = '';
+  $('confirm').firstElementChild.className = 'dialog';
   setText($('ctitle'), title);
   setText($('ctext'), message);
   setText($('cyes'), yes);
@@ -6516,6 +6772,97 @@ $('cyes').onclick = function () {
   confirmFn = null;
   closeConfirm();
   if (fn) fn();
+};
+// Uninstall dialog: the other copies of the title, each with a Delete box (web.rs /api/uninstall).
+function unRank(g) { return g.kind === 'pkg' || g.kind === 'ps4pkg' ? 0 : g.packing === 'zstd' ? 1 : g.packing === 'lz4' ? 2 : 3; }
+function unCopies(g, lists) {
+  // ponytail: mirrors the scan's rank (pkg, zstd, lz4, folder); ties may differ from the server.
+  var list = [], seen = {};
+  allGames().forEach(function (d, i) { if (d.title_id === g.title_id && d.status === 'duplicate') { list.push({ g: d, i: i }); seen[d.path] = 1; } });
+  // The title's base .pkg the scan keeps as a package (Install screen): a PS4 one is fake-installed after the uninstall.
+  var rows = (lists.installable || []).concat(lists.kept || []);
+  rows.forEach(function (r, i) {
+    if (r.title_id === g.title_id && r.kind === 'game' && !seen[r.path]) {
+      seen[r.path] = 1;
+      list.push({ g: { title_id: r.title_id, path: r.path, drive: r.drive, size: r.size, packing: null, image: null,
+        kind: /^CUSA/.test(r.title_id) ? 'ps4pkg' : 'pkg' }, i: 1e6 + i });
+    }
+  });
+  list.sort(function (a, b) { return unRank(a.g) - unRank(b.g) || a.i - b.i; });
+  return list.map(function (x) { return x.g; });
+}
+function confirmFocusables() {
+  var boxes = [].slice.call($('cextra').querySelectorAll('input'));
+  return boxes.concat([$('cno'), $('cyes')]);
+}
+function askUninstall(g, lists) {
+  var copies = unCopies(g, lists), boxes = [], note = el('div', 'unnote');
+  function sync() {
+    var kept = copies.filter(function (c, i) { return !boxes[i].checked; }), n = copies.length - kept.length;
+    note.className = 'unnote ' + (kept.length ? 'warn' : 'ok');
+    setText(note, kept.length ? t(kept[0].kind === 'ps4pkg' ? 'unBackPs4' : 'unBack', { name: gameName(g), path: kept[0].image || kept[0].path })
+      : t('unNone'));
+    setText($('cyes'), n ? t('unYesDel', { n: n }) : t('unYes'));
+  }
+  ask(t('unTitle', { name: gameName(g) }), t('unText', { size: fmtSize(g.size), drive: driveLabel(g.drive) }) + ' ', t('unYes'), async function () {
+    var mu = $('m-uninstall'), tid = g.title_id;
+    var del = copies.filter(function (c, i) { return boxes[i].checked; }).map(function (c) { return c.path; });
+    mu._busy = mu.disabled = true;
+    modalActionError = '';
+    try {
+      var r = await fetch('/api/uninstall/' + encodeURIComponent(tid), { method: 'POST', body: JSON.stringify({ path: g.path, 'delete': del }) });
+      var why = r.ok ? '' : (await r.text()) || 'HTTP ' + r.status;
+      // A 500 after a done uninstall (a copy or the cache not deleted): the sheet goes with the game, so a banner keeps it.
+      if (r.ok || why.indexOf('uninstalled;') === 0) {
+        closeModal();
+        if (why) { live($('unfail-msg'), function () { return gameName(g) + ': ' + why; }); $('unfail').classList.add('show'); }
+        schedule(300);
+        return;
+      }
+      throw new Error(why);
+    } catch (e) {
+      if (modalOpen() && openTid === gameId(g)) {
+        modalActionError = t('unFailed', { error: e.message });
+        setText($('m-err'), modalActionError);
+      }
+      // A 500 can follow a done uninstall (a copy or the cache not deleted): the list must show it.
+      schedule(300);
+    } finally { mu._busy = false; mu.disabled = false; }
+  });
+  var p = $('ctext');
+  p.appendChild(el('b', null, t('unSaves')));
+  p.appendChild(document.createTextNode(' ' + t('unUndo')));
+  if (!copies.length) return;
+  var box = $('cextra');
+  copies.forEach(function (c) {
+    var lab = el('label', 'uncopy'), cb = el('input');
+    cb.type = 'checkbox';
+    cb.onchange = sync;
+    boxes.push(cb);
+    var head = el('span');
+    head.appendChild(cb);
+    head.appendChild(el('span', 'undel', t('delete')));
+    lab.appendChild(head);
+    var path = el('span', 'unpath', c.image || c.path);
+    path.dir = 'ltr';
+    lab.appendChild(path);
+    lab.appendChild(el('small', null, driveLabel(c.drive) + ' · ' + badgeText(c) + ' · ' + fmtSize(c.size)));
+    box.appendChild(lab);
+  });
+  box.appendChild(note);
+  box.hidden = false;
+  $('confirm').firstElementChild.className = 'dialog unwide';
+  sync();
+}
+// The install lists first: they hold the title's base .pkg.
+$('m-uninstall').onclick = async function () {
+  var g = openTid && findGame(openTid);
+  if (!g) return;
+  var lists = await loadInstall();
+  if (!modalOpen() || openTid !== gameId(g)) return;
+  // Without fresh lists the dialog could miss a base .pkg that comes back after the uninstall.
+  if (!lists) { modalActionError = $('imsg').textContent || t('unFailed', { error: 'HTTP' }); setText($('m-err'), modalActionError); return; }
+  askUninstall(g, lists);
 };
 $('stop').onclick = function () {
   ask(t('stopTitle'), t('stopText'), t('stopYes'), async function () {
@@ -6659,9 +7006,15 @@ $('update-later').onclick = function () {
   renderUpdate();
   if (had) document.querySelector('.nav [aria-selected="true"]').focus();
 };
+$('unfail-ok').onclick = function () {
+  var had = document.activeElement === this;
+  $('unfail').classList.remove('show');
+  if (had) document.querySelector('.nav [aria-selected="true"]').focus();
+};
 function bannerButtons() {
-  if (!$('update').classList.contains('show')) return [];
-  return [$('update-go'), $('update-later')].filter(function (b) { return !b.hidden; });
+  var row = $('update').classList.contains('show') ? [$('update-go'), $('update-later')] : [];
+  if ($('unfail').classList.contains('show')) row.push($('unfail-ok'));
+  return row.filter(function (b) { return !b.hidden; });
 }
 function moveInBanner(btn, key) {
   var row = bannerButtons(), i = row.indexOf(btn);
@@ -7288,11 +7641,13 @@ document.addEventListener('keydown', function (e) {
   var arrow = /^Arrow/.test(k);
   if (!$('confirm').hidden) {
     if (k === 'Escape' || (k === 'Backspace' && !typing)) { e.preventDefault(); $('cno').click(); return; }
-    if (k === 'Tab') { keepTabInside(e, [$('cno'), $('cyes')]); return; }
+    var cf = confirmFocusables();
+    if (k === 'Tab') { keepTabInside(e, cf); return; }
     if (typing && (k === 'ArrowLeft' || k === 'ArrowRight')) return;
     if (arrow && !PS) {
       e.preventDefault();
-      (document.activeElement === $('cno') ? $('cyes') : $('cno')).focus();
+      var ci = cf.indexOf(document.activeElement), cd = k === 'ArrowLeft' || k === 'ArrowUp' ? -1 : 1;
+      cf[(ci + cd + cf.length) % cf.length].focus();
     }
     return;
   }

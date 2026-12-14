@@ -431,7 +431,8 @@ pub fn list(path: &str, protected: &[PathBuf]) -> Result<Value, Fail> {
     let smp_held = |name: &str| smp_stem(name).is_some_and(|s| smp.as_ref().map_or(true, |m| m.iter().any(|x| x == s)));
     let entries: Vec<Value> = entries.into_iter().map(|(name, full, m, link)| json!({
         "name": name, "path": full.to_string_lossy(), "dir": m.is_dir(), "size": (!m.is_dir()).then_some(m.len()),
-        "mtime": m.mtime(), "link": link, "image": !m.is_dir() && image::is_image(&full),
+        "mtime": m.mtime(), "link": link, "image": !m.is_dir() && (image::is_image(&full)
+            || full.extension().is_some_and(|e| e.eq_ignore_ascii_case("pkg")) && image::ps4_magic(&full)),
         "mounted": protected.iter().any(|k| *k == full || *k == real.join(&name)) || (!link && !m.is_dir() && smp_held(&name)),
     })).collect();
     // ponytail: "" (the drives) above a drive, else the folder above as typed.
@@ -591,7 +592,10 @@ fn room(to: &Path, bytes: u64) -> io::Result<()> {
 fn copy_file(src: &Path, dst: &Path) -> io::Result<()> {
     with(|j| j.current = src.to_string_lossy().into_owned());
     let mut r = File::open(src).map_err(at(src))?;
-    let mut w = fs::OpenOptions::new().write(true).create_new(true).open(dst).map_err(at(dst))?;
+    // The source's mode: an eboot.bin that loses its exec bit fails to spawn (errno 13).
+    let mode = r.metadata().map_err(at(src))?.mode() & 0o7777;
+    let mut w = std::os::unix::fs::OpenOptionsExt::mode(fs::OpenOptions::new().write(true).create_new(true), mode)
+        .open(dst).map_err(at(dst))?;
     let mut buf = vec![0u8; CHUNK];
     let copied = (|| {
         loop {
@@ -701,7 +705,9 @@ fn unpack_into(tree: &mut dyn ps5upload_fpkg::source::SourceTree, files: &[(Stri
         if let Some(d) = out.parent() {
             fs::create_dir_all(d).map_err(at(d))?;
         }
-        let mut w = fs::OpenOptions::new().write(true).create_new(true).open(&out).map_err(at(&out))?;
+        // 0777 as a title's own files: an eboot.bin or .sprx without the exec bit fails to spawn (errno 13).
+        let mut w = std::os::unix::fs::OpenOptionsExt::mode(fs::OpenOptions::new().write(true).create_new(true), 0o777)
+            .open(&out).map_err(at(&out))?;
         let mut off = 0u64;
         while off < *size {
             cancelled()?;
@@ -990,9 +996,9 @@ fn plan(op: &str, from: &str, to: &str, replace: bool, protected: &[PathBuf]) ->
                     };
                     Ok(Plan::Move(src, dst, way))
                 }
-                _ => match image::fs_of(&src).filter(|_| !dir) {
+                _ => match image::fs_of(&src).or_else(|| image::ps4_magic(&src).then_some(image::Fs::Ps4Pkg)).filter(|_| !dir) {
                     Some(f) => Ok(Plan::Unpack(src, f, dst)),
-                    None => Err((400, format!("{from} is not a .exfat, .ffpkg, .ffpfs or .ffpfsc image"))),
+                    None => Err((400, format!("{from} is not a .exfat, .ffpkg, .ffpfs, .ffpfsc image or PS4 .pkg"))),
                 },
             }
         }

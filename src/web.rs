@@ -152,6 +152,8 @@ fn game_json(g: &Game, playgo_off: Option<&[String]>, crash: Option<&crate::cras
         "kind": kind,
         "packing": packing,
         "image": g.src.image.as_ref().map(|i| i.to_string_lossy()),
+        // A PS4 (CUSA) title (untested on a console).
+        "ps4": crate::scan::ps4(&g.src.title_id),
         "drive": g.src.drive,
         "size": g.src.size,
         "status": g.status,
@@ -173,6 +175,7 @@ fn kind_json(kind: Kind) -> (&'static str, Option<&'static str>) {
         Kind::Folder(Packing::Zstd) => ("folder", Some("zstd")),
         Kind::Folder(Packing::Lz4) => ("folder", Some("lz4")),
         Kind::Installed => ("installed", None),
+        Kind::Ps4Pkg => ("ps4pkg", None),
     }
 }
 
@@ -206,7 +209,7 @@ struct InstallRow<'a> {
     retail: bool,
 }
 
-/// (installable, kept). installable: patch and DLC packages not installed yet; kept: .pkg duplicates
+/// (installable, kept). installable: patch, DLC and PS4 base packages not installed yet; kept: .pkg duplicates
 /// of an installed title, and patch/DLC packages already installed. `installed`: title id ->
 /// (installed version, retail); `dlc_in(content id)`: the console reports that DLC installed.
 /// A patch counts as installed when the installed version (appmeta, which a patch install updates)
@@ -228,7 +231,8 @@ fn install_lists<'a>(packages: &'a [Package], duplicates: &'a [Source], installe
     let mut installable = Vec::new();
     for p in packages {
         let (kind, done) = match p.kind {
-            PkgKind::Base => continue,
+            // Only a PS4 base package is pushed here (scan.rs): install-only, kept once installed.
+            PkgKind::Base => ("game", base_done(installed, p)),
             PkgKind::Patch => ("patch", !p.version.is_empty()
                 && installed.get(p.title_id.as_str()).is_some_and(|h| !ver_less(h.0, &p.version))),
             PkgKind::Dlc => ("dlc", dlc_in(&p.content_id)),
@@ -237,6 +241,24 @@ fn install_lists<'a>(packages: &'a [Package], duplicates: &'a [Source], installe
         if done { kept.push(r) } else { installable.push(r) }
     }
     (installable, kept)
+}
+
+/// A PS4 base package whose title is installed at its version or newer.
+fn base_done(installed: &HashMap<&str, (&str, bool)>, p: &Package) -> bool {
+    installed.get(p.title_id.as_str()).is_some_and(|h| !ver_less(h.0, &p.version))
+}
+
+/// The library card of a PS4 base `.pkg` not installed yet: install-only, never mounted or registered.
+fn ps4_pkg_card(p: &Package, have: Option<&(&str, bool)>) -> serde_json::Value {
+    serde_json::json!({
+        "title_id": p.title_id, "title_name": p.title_name, "version": p.version, "path": p.path.to_string_lossy(),
+        "kind": "pkg", "packing": null, "image": null, "ps4": true, "drive": p.drive, "size": p.size,
+        "status": "package", "error": null, "cache_size": null, "cache_built": null, "backport": null,
+        "playgo": null, "playgo_off": false, "crash": null, "installed": have.is_some(),
+        "installed_version": have.map(|h| h.0), "ng_off": null, "ng_forced": false, "retail": false,
+        "rebuild_queued": false, "registered": false, "mounted": false, "source_present": true,
+        "overlay_off": true, "install_only": true,
+    })
 }
 
 /// Dotted versions ("01.010"), compared number by number: `a` is older than `b`.
@@ -806,6 +828,7 @@ fn route(state: &Arc<State>, head: &str, body: &[u8], loopback: bool) -> Reply {
         ("POST", p) if p.starts_with("/api/ng/") => post_ng(state, &p["/api/ng/".len()..], body),
         ("POST", p) if p.starts_with("/api/v1/") => v1(state, &p["/api/v1/".len()..], body),
         ("POST", p) if p.starts_with("/api/rebuild/") => rebuild(state, &p["/api/rebuild/".len()..]),
+        ("POST", p) if p.starts_with("/api/uninstall/") => uninstall(state, &p["/api/uninstall/".len()..], body),
         ("POST", p) if p.starts_with("/api/delete/") => delete(state, &p["/api/delete/".len()..], body),
         ("POST", p) if p.starts_with("/api/launch/") => launch(state, &p["/api/launch/".len()..]),
         ("POST", p) if p.starts_with("/api/close/") => close(state, &p["/api/close/".len()..]),
@@ -1099,6 +1122,7 @@ fn report_text(g: &Game, s: &Settings, ampr: &serde_json::Value, crash: Option<&
         Kind::Folder(Packing::Zstd) => "folder (zstd)",
         Kind::Folder(Packing::Lz4) => "folder (lz4)",
         Kind::Installed => "installed",
+        Kind::Ps4Pkg => "ps4 pkg (fake install)",
     };
     let mut ampr = format!("{} {}", ampr["kind"].as_str().unwrap_or("?"), ampr["version"].as_str().unwrap_or("")).trim_end().to_string();
     if src.kind == Kind::Folder(Packing::Plain) && !s.ng_folder(&src.title_id) && s.inject_ampr {
@@ -1138,7 +1162,7 @@ fn api_state(state: &State) -> Vec<u8> {
     let all_games = state.games.lk().clone();
     let installed = installed_map(&all_games);
     let install = install_summary(state, &all_games, &installed);
-    let games: Vec<_> = all_games.iter().zip(presence(&all_games)).map(|(g, [registered, mounted, present])| {
+    let mut games: Vec<_> = all_games.iter().zip(presence(&all_games)).map(|(g, [registered, mounted, present])| {
         let mut v = game_json(g, playgo_off, crashes.get(&g.src.title_id));
         // The title has an installed copy (that row itself, or a Kraken source it beat).
         let have = installed.get(g.src.title_id.as_str());
@@ -1148,7 +1172,10 @@ fn api_state(state: &State) -> Vec<u8> {
         // Its package carries its own ampr emulator: always through ng, the switch locked on.
         let forced = crate::scan::installed_pkg(&g.src) && crate::scan::own_ampr_known(&g.src.path);
         v["ng_forced"] = forced.into();
-        v["ng_off"] = if installed_row {
+        // A PS4 title never runs ng (cache.rs overlay_off): no switch.
+        v["ng_off"] = if crate::scan::ps4(&g.src.title_id) {
+            None
+        } else if installed_row {
             Some(!forced && !settings.ng_installed(&g.src.title_id))
         } else if g.src.kind == Kind::Folder(Packing::Plain) && settings.inject_ampr {
             // A plain folder (ampr_off); zstd/LZ4 folders cannot start without it: no switch.
@@ -1164,9 +1191,15 @@ fn api_state(state: &State) -> Vec<u8> {
         v["mounted"] = mounted.into();
         v["source_present"] = present.into();
         // As cache.rs: a pkg source keeps its fakelib whatever overlay_off says.
-        v["overlay_off"] = (g.src.kind != Kind::Pkg && overlay_off.contains(&g.src.title_id)).into();
+        // A PS4 title's overlay is always off (cache.rs), so its PlayGo switch hides too.
+        v["overlay_off"] = (g.src.kind != Kind::Pkg && (crate::scan::ps4(&g.src.title_id) || overlay_off.contains(&g.src.title_id))).into();
         v
     }).collect();
+    // Only PS4 base packages are Base in `packages` (scan.rs); a card until installed at their version.
+    // A package that is a Ps4Pkg game is already a card above.
+    games.extend(state.packages.lk().iter().filter(|p| p.kind == PkgKind::Base && !base_done(&installed, p)
+        && !all_games.iter().any(|g| g.src.kind == Kind::Ps4Pkg && g.src.path == p.path))
+        .map(|p| ps4_pkg_card(p, installed.get(p.title_id.as_str()))));
     let all = storage::drives();
     let drives: Vec<_> = all
         .iter()
@@ -1223,7 +1256,12 @@ fn presence(games: &[Game]) -> Vec<[bool; 3]> {
         }
     };
     games.iter().zip(registered).map(|(g, registered)| {
-        [registered, mounts.contains(&format!("/system_ex/app/{}", g.src.title_id)), g.src.path.exists()]
+        let (tid, path) = (&g.src.title_id, g.src.path.exists());
+        // A fake-installed PS4 title has no /system_ex/app stack (console-tested on FW 13.60).
+        if g.src.kind == Kind::Ps4Pkg {
+            return [crate::ps4fake::registered(tid), crate::ps4fake::mounted(tid), path];
+        }
+        [registered, mounts.contains(&format!("/system_ex/app/{tid}")), path]
     }).collect()
 }
 
@@ -1362,6 +1400,14 @@ fn post_install(state: &State, body: &[u8]) -> Reply {
             None => return reply(404, "text/plain", "not a game or package of the last scan"),
         },
     };
+    let tid = match &item {
+        crate::install::Item::Game(src) => src.title_id.clone(),
+        crate::install::Item::Pkg(p) => p.title_id.clone(),
+    };
+    let uninstalling = UNINSTALLING.lk();
+    if uninstalling.as_deref() == Some(tid.as_str()) {
+        return reply(409, "text/plain", "the game is being uninstalled");
+    }
     match crate::install::enqueue(item) {
         Ok(()) => no_content(),
         Err((code, msg)) => {
@@ -1438,7 +1484,7 @@ fn duplicate_size(state: &State, tid: &str, body: &[u8]) -> Reply {
     };
     let game = match dup.kind {
         Kind::Folder(_) => cache::du(&dup.path),
-        Kind::Pkg => fs::metadata(&dup.path).map_or(dup.size, |m| m.len()),
+        Kind::Pkg | Kind::Ps4Pkg => fs::metadata(&dup.path).map_or(dup.size, |m| m.len()),
         Kind::Installed => dup.size,
     };
     reply(200, "application/json", serde_json::json!({ "game": game }).to_string())
@@ -1450,7 +1496,7 @@ fn sizes(state: &State, tid: &str) -> Reply {
     }
     let Some(src) = state.source(tid) else { return not_found() };
     let game = match src.kind {
-        Kind::Pkg => fs::metadata(&src.path).map(|m| m.len()).unwrap_or_else(|e| {
+        Kind::Pkg | Kind::Ps4Pkg => fs::metadata(&src.path).map(|m| m.len()).unwrap_or_else(|e| {
             log!("{tid}: stat {}: {e}", src.path.display());
             src.size
         }),
@@ -1531,9 +1577,9 @@ pub(crate) fn safe_delete_source(src: &Source, roots: &[String]) -> Result<(), &
     let meta = fs::symlink_metadata(path).map_err(|_| "source path is missing or inaccessible")?;
     match src.kind {
         Kind::Folder(_) if src.image.is_some() => if meta.is_file() { Ok(()) } else { Err("source image is not a file") },
-        Kind::Pkg if meta.is_file() && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pkg")) => Ok(()),
+        Kind::Pkg | Kind::Ps4Pkg if meta.is_file() && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pkg")) => Ok(()),
         Kind::Folder(_) if meta.is_dir() => Ok(()),
-        Kind::Pkg => Err("source is not a .pkg file"),
+        Kind::Pkg | Kind::Ps4Pkg => Err("source is not a .pkg file"),
         Kind::Folder(_) => Err("source is not a directory"),
         // The console's own install: never deleted or uninstalled from here.
         Kind::Installed => Err("an installed game is not deleted here"),
@@ -1741,7 +1787,7 @@ fn delete_duplicate(state: &State, tid: &str, dup: &Source) -> Reply {
     }
     let result = match dup.kind {
         Kind::Folder(_) if dup.image.is_some() => remove_image(dup),
-        Kind::Pkg => fs::remove_file(&dup.path),
+        Kind::Pkg | Kind::Ps4Pkg => fs::remove_file(&dup.path),
         Kind::Folder(_) => fs::remove_dir_all(&dup.path),
         Kind::Installed => return reply(409, "text/plain", "an installed game is not deleted here"),
     };
@@ -1763,6 +1809,135 @@ fn remove_image(src: &Source) -> std::io::Result<()> {
     let image = src.origin();
     crate::image::release_tree(&crate::image::mount_point(image), &mount_table()?)?;
     fs::remove_file(image)
+}
+
+/// POST /api/uninstall/<TID>: the console's own uninstall of an installed game, then the listed duplicate
+/// copies and Kraken's cache of the title go. Every check runs before anything changes.
+// ponytail: synchronous, holds the request thread and the AppInst lock for the uninstall's duration (unknown on a console).
+/// The base .pkg of `tid` at `path` among the scan's packages, as a deletable Pkg source.
+fn base_pkg(state: &State, tid: &str, path: &str) -> Option<Source> {
+    state.packages.lk().iter().find(|p| p.kind == PkgKind::Base && p.title_id == tid && p.path.as_os_str() == path)
+        .map(|p| Source { path: p.path.clone(), kind: Kind::Pkg, title_id: tid.to_string(), title_name: String::new(),
+            version: String::new(), drive: String::new(), size: 0, backport: None, image: None })
+}
+
+/// The title an uninstall runs for: post_install refuses it, so no job can start or be queued after the queue check.
+static UNINSTALLING: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+fn uninstall(state: &State, tid: &str, body: &[u8]) -> Reply {
+    let (_work, src) = match lock_title(state, tid) {
+        Ok(x) => x,
+        Err(f) => return f.text(),
+    };
+    // Under `work`, so only one uninstall sets it; before the queue check (post_install checks it under this lock).
+    *UNINSTALLING.lk() = Some(tid.to_string());
+    let r = uninstall_title(state, tid, &src, body);
+    *UNINSTALLING.lk() = None;
+    r
+}
+
+fn uninstall_title(state: &State, tid: &str, src: &Source, body: &[u8]) -> Reply {
+    let t = |s: String| reply(409, "text/plain", s);
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) else { return reply(400, "text/plain", "body: expected JSON") };
+    let (Some(path), Some(dels)) = (v["path"].as_str(), v["delete"].as_array()) else { return reply(400, "text/plain", "body: expected JSON") };
+    let Some(dels) = dels.iter().map(|d| d.as_str()).collect::<Option<Vec<_>>>() else { return reply(400, "text/plain", "body: expected JSON") };
+    if installed_refusal(src).is_none() {
+        return t("not an installed game".into());
+    }
+    if path.as_bytes() != src.path.as_os_str().as_encoded_bytes() {
+        log!("{tid}: uninstall refused: asked for {path:?}, library source is {}", src.path.display());
+        return t("the library changed; reopen the game and try again".into());
+    }
+    let (current, queue, _) = crate::install::snapshot();
+    if crate::install::busy_tid().as_deref() == Some(tid) || current.iter().chain(&queue).any(|j| j.title_id == tid) {
+        return t("an install of this game is queued or running".into());
+    }
+    match register::uninstall_blocked(tid) {
+        Ok(false) => {}
+        Ok(true) => return t("the console marks this title as not uninstallable".into()),
+        Err(e) => {
+            log!("{tid}: uninstall refused: app.db: {e}");
+            return t(format!("cannot read app.db: {e}"));
+        }
+    }
+    let roots = {
+        let settings = state.settings.lk();
+        storage::owned_roots(&settings.scan_paths)
+    };
+    let mut copies = Vec::new();
+    for p in &dels {
+        // A duplicate row, or the title's base .pkg the scan keeps as a package (a PS4 one: fake-installed once the install goes).
+        let Some(dup) = duplicate(state, tid, p.as_bytes()).or_else(|| base_pkg(state, tid, p)) else {
+            return t(format!("{p}: not a copy of this game"));
+        };
+        if let Some(msg) = installed_refusal(&dup) {
+            return t(format!("{p}: {msg}"));
+        }
+        let id = dup.path.to_string_lossy();
+        if current.iter().chain(&queue).any(|j| j.id == id) {
+            return t(format!("{p}: the package is queued or installing; cancel it first"));
+        }
+        if let Err(reason) = safe_delete_source(&dup, &roots) {
+            log!("{tid}: uninstall rejected: duplicate {p}: {reason}");
+            return t(format!("{p}: {reason}"));
+        }
+        copies.push(dup);
+    }
+    let dropped = match register::drop_cache_layer(tid) {
+        Ok(d) => d,
+        Err(e) => {
+            log!("{tid}: uninstall refused: cache layer: {e}");
+            return t(e.to_string());
+        }
+    };
+    if let Err(e) = register::uninstall(tid) {
+        log!("{tid}: uninstall failed: {e}");
+        // The game stays: its layer goes back now, not only on a scan pass (scanning may be off).
+        if dropped {
+            if let Err(e) = register::mount_over_install(tid, &cache::app0(src)) {
+                log!("{tid}: cache layer not restored: {e}");
+            }
+        }
+        return reply(500, "text/plain", e.to_string());
+    }
+    log!("{tid}: uninstalled {}", src.path.display());
+    crate::installed::unmark(tid);
+    register::forget(tid);
+    state.titles.lk().remove(tid);
+    let (mut errs, mut gone) = (Vec::new(), Vec::new());
+    for dup in &copies {
+        let r = match dup.kind {
+            Kind::Folder(_) if dup.image.is_some() => remove_image(dup),
+            Kind::Pkg | Kind::Ps4Pkg => fs::remove_file(&dup.path),
+            Kind::Folder(_) => fs::remove_dir_all(&dup.path),
+            Kind::Installed => continue,
+        };
+        match r {
+            Ok(()) => {
+                log!("{tid}: deleted the copy {}", dup.origin().display());
+                gone.push(dup.path.clone());
+            }
+            Err(e) => {
+                log!("{tid}: delete copy {}: {e}", dup.origin().display());
+                errs.push(format!("{}: {e}", dup.origin().display()));
+            }
+        }
+    }
+    let cache = cache::dir(tid);
+    if cache.exists() {
+        match fs::remove_dir_all(&cache) {
+            Ok(()) => log!("{tid}: deleted the cache {}", cache.display()),
+            Err(e) => {
+                log!("{tid}: delete cache {}: {e}", cache.display());
+                errs.push(format!("{}: {e}", cache.display()));
+            }
+        }
+    }
+    // A copy that failed to go stays listed (scanning may be off).
+    state.games.lk().retain(|g| g.src.path != src.path && !gone.contains(&g.src.path));
+    state.packages.lk().retain(|p| !gone.contains(&p.path));
+    state.wake();
+    if errs.is_empty() { no_content() } else { reply(500, "text/plain", format!("uninstalled; not deleted: {}", errs.join("; "))) }
 }
 
 fn delete(state: &State, tid: &str, body: &[u8]) -> Reply {
@@ -1798,14 +1973,16 @@ fn delete(state: &State, tid: &str, body: &[u8]) -> Reply {
         log!("{tid}: delete rejected {}: {reason}", src.origin().display());
         return reply(409, "text/plain", reason);
     }
-    if let Err(e) = register::unmount_title(tid) {
+    // A fake-installed PS4 title has no /system_ex/app stack: ps4fake::remove unmounts and unregisters it.
+    let ps4 = src.kind == Kind::Ps4Pkg;
+    if let Err(e) = if ps4 { crate::ps4fake::remove(tid, &state.running.lk().clone()) } else { register::unmount_title(tid) } {
         log!("{tid}: unmount {}: {e}", src.origin().display());
         return reply(409, "text/plain", e.to_string());
     }
     // Source first: if it cannot be removed, the cache (game-written files) and the tile stay.
     let result = match src.kind {
         Kind::Folder(_) if src.image.is_some() => remove_image(&src),
-        Kind::Pkg => fs::remove_file(&src.path),
+        Kind::Pkg | Kind::Ps4Pkg => fs::remove_file(&src.path),
         Kind::Folder(_) => fs::remove_dir_all(&src.path),
         // Refused by safe_delete_source above.
         Kind::Installed => return reply(409, "text/plain", "an installed game is not deleted here"),
@@ -1817,7 +1994,7 @@ fn delete(state: &State, tid: &str, body: &[u8]) -> Reply {
         state.wake();
         return reply(500, "text/plain", e.to_string());
     }
-    if let Err(e) = register::uninstall(tid) {
+    if let Err(e) = if ps4 { Ok(()) } else { register::uninstall(tid) } {
         // ponytail: the tile may stay; the next scan does not re-register a deleted source.
         log!("{tid}: uninstall {}: {e}", src.origin().display());
     }
@@ -1885,7 +2062,9 @@ fn uninstall_keep(state: &State, tid: &str, expect: Option<&[u8]>) -> Result<ser
     }
     // As auto-remove: an installed copy of this title id (or one we did not stage) is never uninstalled.
     // Hide of a title never staged (first build failed or pending) only excludes it.
+    let ps4 = src.kind == Kind::Ps4Pkg;
     let staged = match register::is_ours(tid) {
+        _ if ps4 => false,
         Ok(()) => true,
         Err(p) if expect.is_some() && p == Path::new("/user/app").join(tid) => false,
         Err(p) => {
@@ -1894,7 +2073,8 @@ fn uninstall_keep(state: &State, tid: &str, expect: Option<&[u8]>) -> Result<ser
         }
     };
     // Never staged: a mount at /system_ex/app/<TID> is not ours to take down.
-    if let Err(e) = if staged { register::unmount_title(tid) } else { Ok(()) } {
+    // A fake-installed PS4 title: ps4fake::remove (unmount + uninstall + hold dir) instead of the /system_ex/app stack.
+    if let Err(e) = if ps4 { crate::ps4fake::remove(tid, &state.running.lk().clone()) } else if staged { register::unmount_title(tid) } else { Ok(()) } {
         log!("{tid}: unmount {path}: {e}");
         return Err(fail(409, libc::EBUSY, e.to_string()));
     }
@@ -1987,6 +2167,12 @@ fn delete_hidden(state: &State, body: &[u8]) -> Reply {
     } else {
         s == path
     }) && register::is_ours(&tid).is_ok();
+    if src.kind == Kind::Ps4Pkg && cache::stamp_source(&tid).is_some_and(|s| s == path) {
+        if let Err(e) = crate::ps4fake::remove(&tid, &state.running.lk().clone()) {
+            log!("{tid}: delete hidden {path}: remove: {e}");
+            return reply(409, "text/plain", e.to_string());
+        }
+    }
     if registered {
         if let Err(e) = register::unmount_title(&tid) {
             log!("{tid}: delete hidden {path}: unmount: {e}");
@@ -1995,7 +2181,7 @@ fn delete_hidden(state: &State, body: &[u8]) -> Reply {
     }
     let result = match src.kind {
         Kind::Folder(_) if src.image.is_some() => remove_image(&src),
-        Kind::Pkg => fs::remove_file(path),
+        Kind::Pkg | Kind::Ps4Pkg => fs::remove_file(path),
         Kind::Folder(_) => fs::remove_dir_all(path),
         Kind::Installed => return reply(409, "text/plain", "an installed game is not deleted here"),
     };
@@ -2329,7 +2515,7 @@ fn v1_game(g: &Game, [registered, mounted, present]: [bool; 3], overlay_off: &[S
         "status": g.status,
         "error": g.error.as_deref().unwrap_or(""),
         // As cache.rs: a pkg source keeps its fakelib whatever overlay_off says.
-        "fakelib_mode": if g.src.kind != Kind::Pkg && overlay_off.contains(&g.src.title_id) { "disabled" } else { "full" },
+        "fakelib_mode": if g.src.kind != Kind::Pkg && (crate::scan::ps4(&g.src.title_id) || overlay_off.contains(&g.src.title_id)) { "disabled" } else { "full" },
     })
 }
 
@@ -2520,6 +2706,11 @@ fn image(state: &State, tid: &str, names: &[&str]) -> Reply {
                 Err(e) => log!("{tid}: image {name} from {}: {e}", src.path.display()),
             }
         }
+    }
+    // A PS4 base .pkg (an install-only card): its container's sce_sys entries.
+    let pkg = state.packages.lk().iter().find(|p| p.kind == PkgKind::Base && p.title_id == tid).map(|p| p.path.clone());
+    if let Some(png) = pkg.and_then(|pkg| names.iter().find_map(|name| crate::scan::cnt_file(&pkg, name))) {
+        return reply(200, "image/png", png);
     }
     not_found()
 }

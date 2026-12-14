@@ -19,13 +19,15 @@ pub enum Kind {
     Folder(Packing),
     /// A game installed on the console (installed.rs): /user/app/<TID> or /mnt/extN/user/app/<TID>.
     Installed,
+    /// A fake-signed PS4 base .pkg fake-installed the ps4mount way (ps4fake.rs).
+    Ps4Pkg,
 }
 
 /// Duplicate rank, lower wins (claim).
 pub fn rank(kind: Kind) -> u8 {
     match kind {
         Kind::Installed => 0,
-        Kind::Pkg => 1,
+        Kind::Pkg | Kind::Ps4Pkg => 1,
         Kind::Folder(Packing::Zstd) => 2,
         Kind::Folder(Packing::Lz4) => 3,
         Kind::Folder(Packing::Plain) => 4,
@@ -214,6 +216,69 @@ pub fn cnt_offset(outer: &[u8]) -> Option<(u64, bool)> {
     }
 }
 
+/// The fixed CNT entry id of a `sce_sys` file ps4mount reads by id (pkg.c, main.c k_user_meta and changeinfo).
+fn cnt_id(name: &str) -> Option<u32> {
+    if let Some(n) = name.strip_prefix("changeinfo/changeinfo_").and_then(|r| r.strip_suffix(".xml")) {
+        return n.parse::<u32>().ok().filter(|n| *n <= 30).map(|n| 0x1261 + n);
+    }
+    Some(match name {
+        "param.sfo" => 0x1000,
+        "playgo-chunk.dat" => 0x1001,
+        "pronunciation.xml" => 0x1004,
+        "pic1.png" => 0x1006,
+        "shareparam.json" => 0x100b,
+        "icon0.png" => 0x1200,
+        "pic0.png" => 0x1220,
+        "snd0.at9" => 0x1240,
+        "changeinfo/changeinfo.xml" => 0x1260,
+        "icon0.dds" => 0x1280,
+        "pic0.dds" => 0x12a0,
+        _ => return None,
+    })
+}
+
+/// `sce_sys/<name>` of a PS4 package, a clear entry of its CNT table found by the names table;
+/// None when absent, protected or over 32 MiB.
+pub fn cnt_file(path: &Path, name: &str) -> Option<Vec<u8>> {
+    use std::os::unix::fs::FileExt;
+    let f = fs::File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    let mut head = [0u8; CNT_LEN];
+    f.read_exact_at(&mut head, 0).ok()?;
+    if &head[..4] != b"\x7FCNT" {
+        return None;
+    }
+    let (count, table) = (be32(&head, 0x10)?, be32(&head, 0x18)? as u64);
+    if count == 0 || count > 1024 || table.checked_add(count as u64 * 0x20)? > len {
+        return None;
+    }
+    let mut entries = vec![0u8; count as usize * 0x20];
+    f.read_exact_at(&mut entries, table).ok()?;
+    let read = |e: &[u8], max: u32| -> Option<Vec<u8>> {
+        let (offset, length) = (be32(e, 0x10)? as u64, be32(e, 0x14)?);
+        if length > max || offset.checked_add(length as u64)? > len {
+            return None;
+        }
+        let mut data = vec![0u8; length as usize];
+        f.read_exact_at(&mut data, offset).ok()?;
+        Some(data)
+    };
+    // Known files by their fixed ids, as ps4mount reads them (a same-named decoy entry does not count).
+    let id = cnt_id(name);
+    let names = match id {
+        Some(_) => Vec::new(),
+        None => entries.chunks_exact(0x20).find(|e| be32(e, 0) == Some(0x200)).and_then(|e| read(e, 1 << 20))?,
+    };
+    let pick = |e: &&[u8]| match id {
+        Some(id) => be32(e, 0) == Some(id),
+        None => be32(e, 4).map(|o| o as usize).filter(|&o| o != 0)
+            .and_then(|o| names.get(o..)?.split(|b| *b == 0).next()) == Some(name.as_bytes()),
+    };
+    // flags1 bit 31: an encrypted entry (licence, keys); icons and pictures are clear.
+    entries.chunks_exact(0x20).find(pick).filter(|e| be32(e, 8).is_some_and(|fl| fl & 0x8000_0000 == 0))
+        .and_then(|e| read(e, 32 << 20))
+}
+
 /// SMP sm_pkg_is_media_remaster: content type 0x26 with both remaster flags.
 fn is_media_remaster(content_type: u32, flags: u32) -> bool {
     content_type == 0x26 && flags & 0x4040_0000 == 0x4040_0000
@@ -300,6 +365,40 @@ fn pkg_class(path: &Path, size: u64, mtime: SystemTime) -> Option<PkgClass> {
             None
         }
     }
+}
+
+/// A PS4 base package that can be fake-installed (ps4fake.rs, design section 2) as a game source, else None: it stays an
+/// install-only package. The eligibility check is `ps4fake::eligible`'s, memoized there; the reason is logged once per
+/// (path, size, mtime, reason). Console-tested on FW 13.60 with one game.
+fn ps4_pkg(path: &Path, size: u64, mtime: SystemTime, class: &PkgClass) -> Option<Source> {
+    static LOGGED_WHY: OnceLock<Mutex<HashSet<(PathBuf, u64, SystemTime, String)>>> = OnceLock::new();
+    if class.0 != PkgKind::Base || !ps4(&class.2) {
+        return None;
+    }
+    // eligible's own memo keeps every verdict but an OS error, which is retried next pass.
+    let verdict = crate::ps4fake::eligible(path, size).map(|i| (i.app_ver, i.title));
+    // Not memoized: a real install or a patch can come and go.
+    let why = verdict.clone().err().or_else(|| {
+        if let Some(p) = crate::installed::copy_in(Path::new("/"), &class.2) {
+            Some(format!("installed on the console ({})", p.display()))
+        } else {
+            let p = Path::new("/user/patch").join(&class.2);
+            p.exists().then(|| format!("{} exists (a real update)", p.display()))
+        }
+    });
+    if let Some(why) = why {
+        let key = (path.to_path_buf(), size, mtime, why.clone());
+        if LOGGED_WHY.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).insert(key) {
+            log!("{}: {}: install only, not fake-installed: {why}", class.2, path.display());
+        }
+        return None;
+    }
+    let (app_ver, title) = verdict.ok()?;
+    Some(Source {
+        drive: crate::storage::drive_of(path), backport: None, image: None,
+        path: path.to_path_buf(), kind: Kind::Ps4Pkg, title_id: class.2.clone(),
+        title_name: if title.trim().is_empty() { class.3.clone() } else { title }, version: app_ver, size,
+    })
 }
 
 /// Whether the memoized class of `path` (any size and mtime) is a patch or DLC.
@@ -651,7 +750,7 @@ pub fn scan(roots: &[String], exclude: &[String], include: &[String], backports:
             // Read without attaching it (ps5-dump-forge's readers): an image without a game, or
             // with a bad param.json, is never mounted.
             let found = crate::image::probe(&path)
-                .and_then(|p| parse_param(&p.param).map(|param| (p, param)));
+                .and_then(|p| parse_game(&p.param).map(|param| (p, param)));
             let (probe, param) = match found {
                 Ok(found) => found,
                 Err(e) => {
@@ -705,12 +804,18 @@ pub fn scan(roots: &[String], exclude: &[String], include: &[String], backports:
             };
             // Classified from headers first (memoized): a patch .pkg cached as a game by an older build is a package.
             // ponytail: its old cache and registration stay; auto-remove fires only when the source is gone.
-            if let Some((kind @ (PkgKind::Patch | PkgKind::Dlc), content_id, title_id, title_name, version)) =
-                pkg_class(&path, metadata.len(), mtime) {
+            // A PS4 base package is a game source only when it can be fake-installed (ps4_pkg); it stays in `packages` too.
+            if let Some(class) = pkg_class(&path, metadata.len(), mtime)
+                .filter(|c| c.0 != PkgKind::Base || crate::image::ps4_magic(&path)) {
+                let game = ps4_pkg(&path, metadata.len(), mtime, &class);
+                let (kind, content_id, title_id, title_name, version) = class;
                 result.packages.push(Package {
                     drive: crate::storage::drive_of(&path), size: metadata.len(),
                     path, kind, content_id, title_id, title_name, version,
                 });
+                if let Some(src) = game {
+                    claim(&mut seen, &mut games, &mut result.duplicates, &src.title_id.clone(), rank(src.kind), nested, Some(src));
+                }
                 continue;
             }
             let param = match cached_param(&cached, &path, metadata.len(), mtime) {
@@ -721,12 +826,12 @@ pub fn scan(roots: &[String], exclude: &[String], include: &[String], backports:
         } else if let Some(param) = (metadata.is_dir() && !is_backports(&path)).then(|| game_param(&path)).flatten() {
             // ponytail: only the folder itself, sce_sys/, its param.json and eboot.bin are checked, so
             // a big file deep inside can still be in flight; a full walk per pass costs too much on USB.
-            let probe = [path.clone(), param.parent().unwrap_or(&path).to_path_buf(), param.clone(), path.join("eboot.bin")];
+            let probe = [path.clone(), param.parent().unwrap_or(&path).to_path_buf(), param.clone(), path.join("eboot.bin"),
+                ci_path(&path, "sce_sys/param.sfo")];
             let age = in_flight(&probe, &path, stability_wait);
             if let Some(age) = age {
                 // A param.json mid-copy does not parse: the title id of an earlier cache of this path.
-                let tid = read_capped(&param, 1 << 20).ok()
-                    .and_then(|json| parse_param(&json).ok()).map(|(tid, _, _)| tid)
+                let tid = read_game(&path).ok().map(|(tid, _, _)| tid)
                     .or_else(|| cached.get(&path).cloned());
                 if let Some(t) = &tid {
                     claim(&mut seen, &mut games, &mut result.duplicates, t, rank(Kind::Folder(packing(&path))), nested, None);
@@ -734,8 +839,7 @@ pub fn scan(roots: &[String], exclude: &[String], include: &[String], backports:
                 skip_unstable(&mut result, path, tid, age);
                 continue;
             }
-            (Kind::Folder(packing(&path)), 0, read_capped(&param, 1 << 20)
-                .and_then(|json| parse_param(&json)).map_err(|e| e.to_string()))
+            (Kind::Folder(packing(&path)), 0, read_game(&path).map_err(|e| e.to_string()))
         } else {
             continue;
         };
@@ -791,17 +895,17 @@ pub fn read_source(path: &Path) -> Option<Source> {
     let (kind, size, (title_id, title_name, version)) =
         if m.is_file() && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pkg")) {
             let mtime = m.modified().ok()?;
-            // A patch or DLC package is not a game.
-            if pkg_class(path, m.len(), mtime).is_some_and(|c| c.0 != PkgKind::Base) {
-                return None;
+            // A patch or DLC package is not a game; a PS4 base is one only when it can be fake-installed.
+            if let Some(class) = pkg_class(path, m.len(), mtime).filter(|c| c.0 != PkgKind::Base || crate::image::ps4_magic(path)) {
+                return ps4_pkg(path, m.len(), mtime, &class);
             }
             (Kind::Pkg, m.len(), pkg_param(path, m.len(), mtime).ok()?)
         } else if m.is_dir() && path.join("eboot.bin").is_file() {
             // ponytail: param.json is read again on every call (a few KiB; the scan does it per pass too).
-            (Kind::Folder(packing(path)), 0, parse_param(&read_param(path).ok()?).ok()?)
+            (Kind::Folder(packing(path)), 0, read_game(path).ok()?)
         } else if image {
             // Read without attaching it: `path` stays the image file (no mount folder here).
-            (Kind::Folder(Packing::Plain), m.len(), parse_param(&crate::image::probe(path).ok()?.param).ok()?)
+            (Kind::Folder(Packing::Plain), m.len(), parse_game(&crate::image::probe(path).ok()?.param).ok()?)
         } else {
             return None;
         };
@@ -849,10 +953,24 @@ pub fn ci_path(dir: &Path, rel: &str) -> PathBuf {
     p
 }
 
-/// A game folder's `sce_sys/param.json` (any case), None when `dir` is no game folder: it needs
-/// `eboot.bin` (exact name, as SMP directory_has_game_executable) and that param.json.
+/// A game folder's `sce_sys/param.json`, else `param.sfo` (any case), None when `dir` is no game folder: it needs
+/// `eboot.bin` (exact name, as SMP directory_has_game_executable) and one of them.
 fn game_param(dir: &Path) -> Option<PathBuf> {
-    dir.join("eboot.bin").is_file().then(|| ci_path(dir, "sce_sys/param.json")).filter(|p| p.is_file())
+    dir.join("eboot.bin").is_file().then_some(())?;
+    ["sce_sys/param.json", "sce_sys/param.sfo"].iter().map(|r| ci_path(dir, r)).find(|p| p.is_file())
+}
+
+/// (title id, name, version) of a game folder: its param.json when that gives a valid id (a PS4 package's
+/// extra param.json has none), else its param.sfo, else the param.json error.
+pub fn read_game(dir: &Path) -> io::Result<(String, String, String)> {
+    let json = read_param(dir);
+    if let Some(p) = json.as_ref().ok().and_then(|b| parse_param(b).ok()) {
+        return Ok(p);
+    }
+    match read_capped(&ci_path(dir, "sce_sys/param.sfo"), 1 << 20) {
+        Ok(b) => parse_sfo(&b),
+        Err(_) => json.and_then(|b| parse_param(&b)),
+    }
 }
 
 pub fn is_game_dir(dir: &Path) -> bool {
@@ -894,6 +1012,27 @@ pub fn valid_tid(t: &str) -> bool {
     let b = t.as_bytes();
     b.len() == 9 && b[..4].iter().all(u8::is_ascii_uppercase) && b[4..].iter().all(u8::is_ascii_digit)
         && !t.starts_with("NPXS")
+}
+
+/// A PS4 game: no ampr-emu-ng, emulators, fakelib overlay, backport or snd0info for it.
+/// shortcut: by the CUSA prefix; PS4 homebrew with another prefix is treated as a PS5 title.
+pub fn ps4(t: &str) -> bool {
+    t.starts_with("CUSA")
+}
+
+/// (title id, name, version) of a param.sfo: TITLE_ID, TITLE (the id when blank), APP_VER.
+pub fn parse_sfo(data: &[u8]) -> io::Result<(String, String, String)> {
+    let tid = sfo_string(data, "TITLE_ID").unwrap_or_default();
+    if !valid_tid(&tid) {
+        return Err(Error::new(ErrorKind::InvalidData, format!("param.sfo: bad TITLE_ID {tid:?}")));
+    }
+    let name = sfo_string(data, "TITLE").filter(|n| !n.trim().is_empty()).unwrap_or_else(|| tid.clone());
+    Ok((tid, name, sfo_string(data, "APP_VER").unwrap_or_default()))
+}
+
+/// `parse_sfo` for a param.sfo (`\0PSF`), else `parse_param`.
+pub fn parse_game(data: &[u8]) -> io::Result<(String, String, String)> {
+    if data.starts_with(b"\0PSF") { parse_sfo(data) } else { parse_param(data) }
 }
 
 /// A homebrew title id (SMP 1.7beta6): a valid one that is not a PS4 (CUSA) or PS5 (PPSA) game.

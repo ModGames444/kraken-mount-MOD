@@ -262,7 +262,7 @@ fn remove_created(dir: &Path, before: &HashSet<PathBuf>) {
 /// The .pkg of a built pkg cache (its `.done` stamp's "source"), else None.
 pub fn pkg_source(tid: &str) -> Option<String> {
     let stamp: serde_json::Value = serde_json::from_slice(&fs::read(dir(tid).join(DONE)).ok()?).ok()?;
-    if stamp["kind"] != "pkg" {
+    if stamp["kind"] != "pkg" && stamp["kind"] != "ps4pkg" {
         return None;
     }
     Some(stamp["source"].as_str()?.to_string())
@@ -278,7 +278,8 @@ pub fn app0(src: &Source) -> PathBuf {
     match src.kind {
         Kind::Pkg => dir(&src.title_id),
         Kind::Folder(_) => src.path.clone(),
-        Kind::Installed => Path::new(SYSTEM_APP).join(&src.title_id),
+        // The system mounts the fake install's PFS itself, at /system_ex/app as for an install.
+        Kind::Installed | Kind::Ps4Pkg => Path::new(SYSTEM_APP).join(&src.title_id),
     }
 }
 
@@ -303,12 +304,13 @@ pub fn du(path: &Path) -> u64 {
     walk(path).iter().filter(|(_, m)| m.is_file()).map(|(_, m)| m.len()).sum()
 }
 
+/// A PS4 fake install also counts the install files it wrote (ps4fake::footprint).
 pub fn size(tid: &str) -> u64 {
-    du(&dir(tid))
+    du(&dir(tid)) + if stamp_kind(tid).as_deref() == Some("ps4pkg") { crate::ps4fake::footprint(tid) } else { 0 }
 }
 
 pub fn total_size() -> u64 {
-    du(Path::new(CACHES))
+    du(Path::new(CACHES)) + crate::ps4fake::footprints()
 }
 
 /// Deletes caches/<TID> not in `keep`; empties the kept ones so they rebuild. `stop` is asked
@@ -339,7 +341,12 @@ pub fn purge(keep: &[String], stop: &dyn Fn() -> bool) -> Result<bool> {
                     continue;
                 }
                 log!("{name}: purge: installed, the system's /system_ex/app/{name} left mounted; deleting {}", path.display());
-            } else if let Err(err) = crate::register::unmount_title(&name) {
+            } else if let Err(err) = if stamp_kind(&name).as_deref() == Some("ps4pkg") {
+                // A fake install has no /system_ex/app stack; its registration stays, as a folder title's does.
+                crate::ps4fake::unmount(&name, &Default::default())
+            } else {
+                crate::register::unmount_title(&name)
+            } {
                 log!("{name}: purge skipped {}: unmount: {err}", path.display());
                 continue;
             }
@@ -567,6 +574,9 @@ fn repair_module_case(tid: &str, root: &Path) -> bool {
 /// is read once per run per folder (no SMP fingerprint memo).
 fn repair_modules(src: &Source) {
     static DONE_RUN: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+    if crate::scan::ps4(&src.title_id) {
+        return;
+    }
     let folder = (matches!(src.kind, Kind::Folder(_)) && src.image.is_none()).then_some(&src.path);
     for root in folder.into_iter().chain(&src.backport) {
         if !DONE_RUN.lock().unwrap().contains(root) && repair_module_case(&src.title_id, root) {
@@ -582,7 +592,7 @@ pub fn fix_access(src: &Source) {
     let mut a = Access::default();
     a.tree(&dir(&src.title_id), 0o777, 0o444);
     match src.kind {
-        Kind::Pkg => {
+        Kind::Pkg | Kind::Ps4Pkg => {
             if let Ok(m) = fs::symlink_metadata(&src.path) {
                 a.entry(&src.path, &m, 0, 0o444);
             }
@@ -617,7 +627,7 @@ fn bp_lib(src: &Source) -> Option<PathBuf> {
 fn lib_dir(src: &Source) -> Option<PathBuf> {
     bp_lib(src).or_else(|| match src.kind {
         // Installed: only a backport's lib dir (the install's own libs are already in /app0).
-        Kind::Pkg | Kind::Installed => None,
+        Kind::Pkg | Kind::Installed | Kind::Ps4Pkg => None,
         Kind::Folder(_) => ["fakelib2", "fakelib"].iter().map(|d| src.path.join(d)).find(|p| p.is_dir()),
     })
 }
@@ -644,6 +654,7 @@ fn kind_name(kind: Kind) -> &'static str {
         Kind::Pkg => "pkg",
         Kind::Folder(_) => "folder",
         Kind::Installed => "installed",
+        Kind::Ps4Pkg => "ps4pkg",
     }
 }
 
@@ -678,6 +689,7 @@ pub fn stamp_backport(tid: &str) -> Option<String> {
 pub fn inputs(src: &Source, _s: &Settings) -> Vec<PathBuf> {
     let mut v = Vec::new();
     match src.kind {
+        Kind::Ps4Pkg => v.push(src.path.clone()),
         Kind::Pkg => {
             v.push(src.path.clone());
             // The whole backport is copied into a pkg cache.
@@ -700,6 +712,10 @@ pub fn inputs(src: &Source, _s: &Settings) -> Vec<PathBuf> {
         Kind::Folder(_) => {
             v.push(src.path.join("eboot.bin"));
             v.push(crate::scan::ci_path(&src.path, "sce_sys/param.json"));
+            // A PS4 title is named by its param.sfo.
+            if crate::scan::ps4(&src.title_id) {
+                v.push(crate::scan::ci_path(&src.path, "sce_sys/param.sfo"));
+            }
             v.retain(|p| p.exists());
             if let Some(lib) = lib_dir(src) {
                 v.extend(walk(&lib).into_iter().map(|e| e.0));
@@ -844,6 +860,7 @@ fn injects_ampr(src: &Source, s: &Settings) -> bool {
         Kind::Folder(Packing::Plain) => s.ng_folder(&src.title_id),
         Kind::Folder(_) => s.inject_ampr,
         Kind::Installed => s.ng_installed(&src.title_id),
+        Kind::Ps4Pkg => false,
     }
 }
 
@@ -955,6 +972,8 @@ fn eboot_in(src: &Source, system_app: &Path) -> Option<PathBuf> {
             Kind::Pkg => Some(dir(&src.title_id).join("eboot.bin")),
             Kind::Folder(_) => Some(src.path.join("eboot.bin")),
             Kind::Installed => Some(system_app.join(&src.title_id).join("eboot.bin")).filter(|p| p.is_file()),
+            // Inside the package's PFS, which only the system mounts.
+            Kind::Ps4Pkg => None,
         },
     }
 }
@@ -1018,7 +1037,7 @@ pub fn playgo_import(tid: &str) -> Option<bool> {
 
 /// Whether this title gets an empty fakelib/ (overlay_off). Folder games only: a pkg needs ng's pkg mode, so it keeps its fakelib.
 fn overlay_off(src: &Source, s: &Settings) -> bool {
-    !matches!(src.kind, Kind::Pkg) && s.overlay_off.iter().any(|t| *t == src.title_id)
+    !matches!(src.kind, Kind::Pkg) && (crate::scan::ps4(&src.title_id) || s.overlay_off.iter().any(|t| *t == src.title_id))
 }
 
 /// The AMPR_STATE contents for `src` now. "overlay_off" only when set, so a cache written before
@@ -1078,10 +1097,68 @@ fn wants_playgo(src: &Source) -> Option<bool> {
     }
 }
 
+/// An installed game whose /system_ex/app/<TID> is not mounted yet (right after its install): its eboot.bin read
+/// straight from the install's app.pkg, so a fresh install gets pgo_stub before its first launch. A retail
+/// install's encrypted eboot never matches (no stub, as before). None: not an internal install, no app.pkg or
+/// no eboot.bin in it, or a read error (logged with title id and path).
+/// ponytail: not memoized (no eboot to key on); it runs only when the fakelib is composed while unmounted.
+fn wants_playgo_in_pkg(src: &Source) -> Option<bool> {
+    if src.kind != Kind::Installed {
+        return None;
+    }
+    // An update install of it may be writing app.pkg (it sets no marker and no busy_tid).
+    if crate::install::snapshot().0.is_some_and(|j| j.title_id == src.title_id) {
+        return None;
+    }
+    let pkg = src.path.join("app.pkg");
+    if !pkg.is_file() {
+        return None;
+    }
+    let found = open(&pkg).and_then(|(io, p)| {
+        let e = p.lookup("eboot.bin").ok_or_else(|| Error::new(ErrorKind::NotFound, "no eboot.bin"))?;
+        contains(&mut EntryReader { p: &p, io: &io, e, off: 0 }, PLAYGO_NEEDLE, CHUNK)
+    });
+    match found {
+        Ok(b) => {
+            log!("{}: PlayGo import read from {} (system mount not there yet): {}", src.title_id, pkg.display(),
+                if b { "yes" } else { "no" });
+            Some(b)
+        }
+        Err(e) => {
+            log!("{}: {}: PlayGo check in the pkg: {e}", src.title_id, pkg.display());
+            None
+        }
+    }
+}
+
+/// One pkg entry as a std::io::Read, for `contains`.
+struct EntryReader<'a> {
+    p: &'a Pkg,
+    io: &'a Io,
+    e: Entry<'a>,
+    off: u64,
+}
+
+impl std::io::Read for EntryReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
+        if self.off >= self.e.size || buf.is_empty() {
+            return Ok(0);
+        }
+        let want = buf.len().min((self.e.size - self.off) as usize);
+        let n = self.p.read_at(self.io, &self.e, self.off, &mut buf[..want]).map_err(vfs)?;
+        self.off += n as u64;
+        Ok(n)
+    }
+}
+
 /// wants_playgo memoized in AMPR_STATE's "playgo" as [len, mtime secs, result] of the eboot: `had` is the previous state,
 /// `state` the one being written. ponytail: an eboot rewritten with the same size and second keeps the old result.
 fn wants_playgo_memo(src: &Source, had: &serde_json::Value, state: &mut serde_json::Value) -> bool {
     let Some((len, mtime)) = eboot(src).and_then(|p| fs::metadata(p).ok()).map(|m| (m.len(), m.modified().map(secs).unwrap_or(0))) else {
+        // The install's own app.pkg first: the saved result below is the last eboot's, and an update install replaces app.pkg.
+        if let Some(b) = wants_playgo_in_pkg(src) {
+            return b;
+        }
         // emu_state's fallback: an installed title's unmounted /system_ex/app/<TID> keeps the last
         // result, so the fakelib agrees with the eboot AMPR_STATE records (same test as emu_state).
         let same_bp = had["emus"]["backport"] == state["emus"]["backport"];
@@ -1104,6 +1181,24 @@ fn wants_playgo_memo(src: &Source, had: &serde_json::Value, state: &mut serde_js
     b.unwrap_or(false)
 }
 
+/// Fresh for a fake-installed PS4 package (kind "ps4pkg"; no extraction, so no input mtimes): the stamp's layout, size and
+/// `pkg_id` against the package now. `id` reads the id (None: unreadable); `old_exists`: the old source path still exists.
+/// Same id, other path, old one gone = Moved; the old one still there = a copy (Stale: placed again for this path).
+fn ps4pkg_fresh(old: &serde_json::Value, new: &serde_json::Value, old_exists: bool, id: impl FnOnce() -> Option<String>) -> Fresh {
+    if old["kind"] != "ps4pkg" || old.get("v") != new.get("v") {
+        return Fresh::Stale("cache layout or kind changed".into());
+    }
+    // An unreadable package (a USB hiccup) is not a changed one: Stale would uninstall it.
+    if old["size"] != new["size"] || old[PKG_ID].as_str().is_none_or(|o| id().is_some_and(|n| n != o)) {
+        return Fresh::Stale("package changed".into());
+    }
+    match (old["source"] == new["source"], old["source"].as_str()) {
+        (true, _) => Fresh::Fresh,
+        (false, Some(from)) if !old_exists => Fresh::Moved(PathBuf::from(from)),
+        _ => Fresh::Stale("source changed".into()),
+    }
+}
+
 /// First repairs module name case (`repair_modules`), so the inputs read are the repaired ones.
 pub fn check(src: &Source, s: &Settings) -> Fresh {
     repair_modules(src);
@@ -1112,6 +1207,10 @@ pub fn check(src: &Source, s: &Settings) -> Fresh {
     let old: serde_json::Value =
         fs::read(&done).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let new = stamp(src, s);
+    if src.kind == Kind::Ps4Pkg {
+        let exists = old["source"].as_str().is_some_and(|f| fs::symlink_metadata(f).is_ok());
+        return ps4pkg_fresh(&old, &new, exists, || pkg_id(&src.path).ok());
+    }
     // An older layout rebuilds, moved or not (only_moved would refuse it too: "v" differs).
     if old.get("v") != new.get("v") {
         return Fresh::Stale(format!("cache layout v{} -> v{STAMP_V}", old.get("v").unwrap_or(&serde_json::Value::Null)));
@@ -1380,8 +1479,8 @@ fn finish(dir: &Path, src: &Source, s: &Settings, start: SystemTime, before: &Ha
 fn write_done(dir: &Path, src: &Source, s: &Settings, start: SystemTime) -> Result<()> {
     let done = dir.join(DONE);
     let mut st = stamp(src, s);
-    st[if src.kind == Kind::Pkg { PKG_ID } else { FOLDER_ID }] =
-        if src.kind == Kind::Pkg { pkg_id(&src.path)? } else { folder_id(src, s) }.into();
+    let pkg = matches!(src.kind, Kind::Pkg | Kind::Ps4Pkg);
+    st[if pkg { PKG_ID } else { FOLDER_ID }] = if pkg { pkg_id(&src.path)? } else { folder_id(src, s) }.into();
     fs::write(&done, st.to_string())?;
     File::options().write(true).open(&done)?.set_modified(start)
 }
@@ -1417,6 +1516,11 @@ fn build_inner(src: &Source, s: &Settings, before: &HashSet<PathBuf>) -> Result<
     let is_pkg = src.kind == Kind::Pkg;
     let dir = dir(&src.title_id);
     let mut files: BTreeMap<String, IndexFile> = BTreeMap::new();
+    if src.kind == Kind::Ps4Pkg {
+        // Nothing is extracted or indexed: the system reads the package itself. `.done` and an empty fakelib/.
+        fs::create_dir_all(dir.join("fakelib"))?;
+        return finish(&dir, src, s, start, before);
+    }
     let pkg = if is_pkg { Some(open(&src.path)?) } else { None };
     if let Some((io, p)) = &pkg {
         let mut buf = vec![0u8; CHUNK];

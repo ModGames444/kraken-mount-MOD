@@ -122,12 +122,19 @@ fn copy_appmeta(title_id: &str, src_sce_sys: &Path, dst: &Path) -> io::Result<()
 
 /// SMP update_trophy_metadata: copy npbind.dat and param.json to /system_data/priv/appmeta/<TID> if absent;
 /// an existing one is kept but gets +0444 so the trophy service (other uid) can read it.
+/// A CUSA title (ShadowMountPlus 03d93f8): npbind.dat, nptitle.dat and param.sfo from the sce_sys root, no trophy2/uds dirs.
 fn update_trophy_metadata(title_id: &str, src_sce_sys: &Path) -> io::Result<()> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let base = Path::new(TROPHY_BASE).join(title_id);
-    fs::create_dir_all(base.join("trophy2"))?;
-    fs::create_dir_all(base.join("uds"))?;
-    for rel in ["trophy2/npbind.dat", "uds/npbind.dat", "param.json"] {
+    let rels: &[&str] = if crate::scan::ps4(title_id) {
+        fs::create_dir_all(&base)?;
+        &["npbind.dat", "nptitle.dat", "param.sfo"]
+    } else {
+        fs::create_dir_all(base.join("trophy2"))?;
+        fs::create_dir_all(base.join("uds"))?;
+        &["trophy2/npbind.dat", "uds/npbind.dat", "param.json"]
+    };
+    for rel in rels.iter().copied() {
         let (s, d) = (crate::scan::ci_path(src_sce_sys, rel), base.join(rel));
         if !s.exists() {
             continue;
@@ -543,10 +550,12 @@ pub fn uninstall(tid: &str) -> io::Result<()> {
 /// After an uninstall the title must count as unregistered: the byte-search fallback can still see a deleted row,
 /// so the staged /user/app/<TID>/sce_sys/param.json is removed.
 pub fn forget(tid: &str) {
-    let p = Path::new(APP_BASE).join(tid).join("sce_sys/param.json");
-    match fs::remove_file(&p) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => log!("{tid}: remove {}: {e}", p.display()),
-        _ => {}
+    for f in ["param.json", "param.sfo"] {
+        let p = Path::new(APP_BASE).join(tid).join("sce_sys").join(f);
+        match fs::remove_file(&p) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => log!("{tid}: remove {}: {e}", p.display()),
+            _ => {}
+        }
     }
 }
 
@@ -635,6 +644,10 @@ fn register_inner(title_id: &str, app0: &Path, sce_sys: &Path, backport: Option<
 /// `set_snd0info` on its own thread after `delay_ms`, so a busy app.db (up to 3 s) does not hold
 /// the caller (scan thread, launch watcher); APP_DB_LOCK still serializes the writes.
 pub fn spawn_snd0info(title_id: &str, delay_ms: u64) {
+    // No app.db write for a PS4 title: ps4mount reports outside app.db writes flagged the database (untested here).
+    if crate::scan::ps4(title_id) {
+        return;
+    }
     let tid = title_id.to_string();
     if let Err(e) = std::thread::Builder::new().spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(delay_ms));
@@ -656,7 +669,7 @@ fn is_ours_in(root: &Path, title_id: &str) -> Result<(), PathBuf> {
     if let Some(p) = crate::installed::copy_in(root, title_id) {
         return Err(p);
     }
-    if !app.join("sce_sys/param.json").is_file() {
+    if !["param.json", "param.sfo"].iter().any(|f| app.join("sce_sys").join(f).is_file()) {
         return Err(app);
     }
     Ok(())
@@ -736,7 +749,7 @@ pub fn sync_snd0info_if_changed(tids: &HashSet<String>) {
         return;
     }
     let list: Vec<String> =
-        tids.iter().filter(|t| has_snd0(t) && !crate::installed::is_installed(t)).cloned().collect();
+        tids.iter().filter(|t| has_snd0(t) && !crate::scan::ps4(t) && !crate::installed::is_installed(t)).cloned().collect();
     if let Err(e) = std::thread::Builder::new().spawn(move || {
         let refs: Vec<&str> = list.iter().map(String::as_str).collect();
         if exec_snd0info(&refs) {
@@ -811,9 +824,11 @@ fn query_title_ids() -> TitleIds {
 /// True when the title is on the home screen: staged param.json files plus its id in app.db tbl_contentinfo (SMP: app.db + is_installed).
 /// Query failure falls back to a byte search of app.db (ponytail: a deleted row in a free page reads as registered).
 pub fn is_registered(title_id: &str) -> bool {
-    if !staged(title_id) {
-        return false;
-    }
+    staged(title_id) && in_app_db(title_id)
+}
+
+/// `is_registered` without the staged files: a PS4 fake install (ps4fake.rs) has none.
+pub fn in_app_db(title_id: &str) -> bool {
     if let Some(ids) = db_title_ids() {
         return ids.contains(title_id);
     }
@@ -829,8 +844,8 @@ pub fn is_registered(title_id: &str) -> bool {
 /// The two staged files of a registration (/user/app/<TID>/sce_sys/param.json and
 /// /user/appmeta/<TID>/param.json): two stats, cheap enough for every scan pass.
 pub fn staged(title_id: &str) -> bool {
-    Path::new(APP_BASE).join(title_id).join("sce_sys/param.json").is_file()
-        && Path::new(APPMETA_BASE).join(title_id).join("param.json").is_file()
+    let has = |d: PathBuf| ["param.json", "param.sfo"].iter().any(|f| d.join(f).is_file());
+    has(Path::new(APP_BASE).join(title_id).join("sce_sys")) && has(Path::new(APPMETA_BASE).join(title_id))
 }
 
 /// is_registered for many titles, in `tids` order, one (cached) app.db query.
@@ -872,16 +887,17 @@ pub fn mount(title_id: &str, app0: &Path, backport: Option<&Path>) -> io::Result
 
 /// Takes our cache nullfs off the top of /system_ex/app/<TID> (an installed title run through ng), never
 /// MNT_FORCE and never a layer below it; Ok when ours is not on top (nothing of ours to take).
-pub fn drop_cache_layer(title_id: &str) -> io::Result<()> {
+/// Ok(true) when ours was on top and is now off.
+pub fn drop_cache_layer(title_id: &str) -> io::Result<bool> {
     let _stack = lock_stacks();
     let dst = format!("{SYSTEM_EX_APP}/{title_id}");
     let cache = crate::cache::dir(title_id);
     match mount_source(&dst) {
         Ok(Some(m)) if m.fstype == "nullfs" && Path::new(&m.from).starts_with(&cache) => {
-            ctx(crate::sys::unmount(&dst, 0), || format!("unmount {dst}"))
+            ctx(crate::sys::unmount(&dst, 0), || format!("unmount {dst}")).map(|()| true)
         }
-        Ok(_) => Ok(()),
-        Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR)) => Ok(()),
+        Ok(_) => Ok(false),
+        Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR)) => Ok(false),
         Err(e) => Err(e),
     }
 }
@@ -1080,6 +1096,20 @@ fn tile_in_app_db() -> Option<bool> {
         return None;
     }
     Some(rows > 0)
+}
+
+/// True when app.db marks the title not uninstallable (`uninstallable = 0`). An unreadable app.db is an
+/// error: the caller refuses (fail closed).
+pub fn uninstall_blocked(tid: &str) -> io::Result<bool> {
+    const SQL: &str = "SELECT COUNT(*) FROM tbl_contentinfo WHERE titleId = ?1 AND uninstallable = 0";
+    let (path, sql, tid) = (CString::new(APP_DB).map_err(|e| err(e.to_string()))?, CString::new(SQL).map_err(|e| err(e.to_string()))?, CString::new(tid).map_err(|e| err(e.to_string()))?);
+    let mut msg = [0 as c_char; 256];
+    let _guard = APP_DB_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let rows = unsafe { km_sqlite_exec1(path.as_ptr(), sql.as_ptr(), tid.as_ptr(), msg.as_mut_ptr(), msg.len()) };
+    if rows < 0 {
+        return Err(err(unsafe { CStr::from_ptr(msg.as_ptr()) }.to_string_lossy().into_owned()));
+    }
+    Ok(rows > 0)
 }
 
 /// Registers the tile when tile.ok lacks the current param.json hash, a file changed, or app.db

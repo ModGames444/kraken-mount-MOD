@@ -419,7 +419,7 @@ pub fn enqueue(item: Item) -> Result<(), (u16, String)> {
     let (src, kind) = match item {
         // An install run through ng: its source is the console's own app.pkg (installing it over itself).
         Item::Game(src) if crate::scan::installed_pkg(&src) => return Err((409, "already installed".into())),
-        Item::Game(src) if src.kind == Kind::Pkg => {
+        Item::Game(src) if matches!(src.kind, Kind::Pkg | Kind::Ps4Pkg) => {
             let kind = if crate::installed::is_installed(&src.title_id) { "update" } else { "game" };
             (src, kind)
         }
@@ -892,6 +892,17 @@ fn prepare_base(state: &State, tid: &str) -> Result<bool, String> {
     let _work = state.work.lock().unwrap_or_else(|e| e.into_inner());
     let new = !crate::installed::marked(tid);
     crate::installed::mark(tid).map_err(|e| format!("{}/{tid}: {e}", crate::installed::MARKERS))?;
+    // A fake-installed PS4 title: the installer would write through our nullfs into the hold dir.
+    // The running job (busy_tid) keeps the scan from fake-installing it again. (Untested on a console: the real install over a fake one.)
+    if crate::ps4fake::registered(tid) || Path::new(crate::ps4fake::HOLD).join(tid).exists() {
+        let running = state.running.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Err(err) = crate::ps4fake::remove(tid, &running) {
+            if new {
+                crate::installed::unmark(tid);
+            }
+            return Err(err.to_string());
+        }
+    }
     if !crate::register::is_registered(tid) {
         return Ok(new);
     }

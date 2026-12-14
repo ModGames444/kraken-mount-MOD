@@ -23,6 +23,12 @@ below, whose terms require these notices to accompany binary distributions.
   (src/image/probe.rs: the image readers): GPL-3.0-or-later (Kraken Mount's license, text in
   LICENSE). Corresponding Source:
   https://github.com/quer3q/ps5-dump-forge/tree/1ad9c12215e0e11036b4b72cd21f7e2e6c5ca806
+- ps4mount (crates/kraken-mount-pkg/src/ps4fake.rs: a port of src/build.c with the sha256 and crc32c of
+  src/crypto.c and the sfo_parse, sfo_check and id_like checks of src/pkg.c; src/ps4fake.rs: a port of
+  src/main.c place_files, the hold dir and the mounts; crates/kraken-mount-pkg/src/ps4fake/pdb_*_template.bin:
+  its tools/ templates): Copyright (C) 2026 gasb07, GPL-3.0-or-later (Kraken Mount's license, text in
+  LICENSE). Corresponding Source:
+  https://github.com/gasb07/ps4mount/tree/d6e444c50b0ebe72948644b8f2e7eaf80e96f3f3
 - The Rust 1.100.1 standard library (core, alloc, std), built with -Z build-std: MIT OR
   Apache-2.0, used under MIT. See https://github.com/rust-lang/rust/blob/1.100.1/COPYRIGHT.
 - Crates the standard library pulls in (library/Cargo.lock), each used under its MIT option:

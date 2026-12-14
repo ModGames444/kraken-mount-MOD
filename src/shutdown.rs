@@ -1,6 +1,7 @@
 //! Console power-off/restart (#140, SMP sm_shellcore_flags.c + main.c teardown) and the UI's Stop:
-//! our /system_ex/app/<TID> stacks, then our image mounts, are released. Rest mode: mounts pause and
-//! what reads from an ejectable drive is released; after wake the scan remounts it.
+//! our /system_ex/app/<TID> stacks, then the PS4 fake-install mounts (/user/app/<TID>), then our image
+//! mounts, are released. Rest mode: mounts pause and what reads from an ejectable drive is released
+//! (the fake-install mounts stay: their hold dirs are internal); after wake the scan remounts it.
 
 use crate::web::State;
 use std::collections::HashSet;
@@ -176,6 +177,8 @@ fn release(state: &State, usb_only: bool) {
         }
     }
     let left: HashSet<String> = crate::register::controlled_titles(ours).unwrap_or_default().into_iter().collect();
+    // Rest mode keeps them, as ps4mount does: the hold dir is internal, the link dangles while the drive is off.
+    let (fake, fake_left) = if usb_only { (0, 0) } else { crate::ps4fake::release_all(&running) };
     // Rest mode keeps the image mounts whose image file stays powered.
     let keep: HashSet<PathBuf> = all.iter().filter(|(_, img)| usb_only && !crate::storage::on_ejectable(img, &all))
         .map(|(mp, _)| mp.clone()).collect();
@@ -183,6 +186,6 @@ fn release(state: &State, usb_only: bool) {
     crate::image::release_unused(&keep, &running);
     let images_left = crate::image::mounts().len();
     let released = titles.iter().filter(|t| !left.contains(*t)).count();
-    log!("{what}: titles released {released}, left {}; images released {}, left {images_left}",
-        titles.len() - released, all.len().saturating_sub(images_left));
+    log!("{what}: titles released {released}, left {}; PS4 fake installs released {fake}, left {fake_left}; \
+        images released {}, left {images_left}", titles.len() - released, all.len().saturating_sub(images_left));
 }
