@@ -1,11 +1,11 @@
 //! Console power-off/restart (#140, SMP sm_shellcore_flags.c + main.c teardown) and the UI's Stop:
 //! our /system_ex/app/<TID> stacks, then the PS4 fake-install mounts (/user/app/<TID>), then our image
 //! mounts, are released. Rest mode: mounts pause and what reads from an ejectable drive is released
-//! (the fake-install mounts stay: their hold dirs are internal); after wake the scan remounts it.
+//! (fake installs too, by their package's drive); after wake the scan remounts it.
 
 use crate::web::State;
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::ffi::c_char;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -147,6 +147,7 @@ fn release(state: &State, usb_only: bool) {
         match state.work.try_lock() {
             Ok(g) => break Some(g),
             Err(_) if t0.elapsed() >= Duration::from_secs(3) => {
+                // Rest mode cannot wait for a pass; v0.5.0 does the same.
                 log!("{what}: scan pass still running after 3 s; releasing without it");
                 break None;
             }
@@ -167,18 +168,36 @@ fn release(state: &State, usb_only: bool) {
         log!("{what}: mount table: {e}; no title released");
         Vec::new()
     });
-    let titles: Vec<String> = titles.into_iter()
-        .filter(|t| !running.contains(t) && (!usb_only || crate::storage::usb_backed(t, &table, &all)))
-        .collect();
-    for tid in &titles {
+    let (skipped, mut titles): (Vec<String>, Vec<String>) = titles.into_iter()
+        .filter(|t| !usb_only || crate::storage::usb_backed(t, &table, &all))
+        .partition(|t| running.contains(t));
+    let unmount = |tid: &String| {
         // EBUSY = a running game; a foreign top is logged by unmount_title.
         if let Err(e) = crate::register::unmount_title(tid) {
             log!("{tid}: {what}: /system_ex/app/{tid}: {e}; left");
         }
+    };
+    titles.iter().for_each(unmount);
+    // Rest mode: only those whose package is on an ejectable drive, as ps4mount's "Stop (before rest mode)"
+    // (#162). The scan mounts them again after wake. prepare_sleep has killed a running one (storage::usb_backed).
+    let only = |pkg: &Path| !usb_only || crate::storage::on_ejectable(pkg, &all);
+    let (mut fake, mut fake_left) = crate::ps4fake::release_all(&running, &only);
+    // Rest mode: a PS4 game prepare_sleep just killed can still be in `running`, and the system keeps its PFS a moment
+    // after exit (ps4fake::pfs_free). Retried for SLEEP_EXIT_TIMEOUT; what is still held then stays mounted and logged.
+    let t1 = Instant::now();
+    while usb_only && fake_left > 0 && t1.elapsed() < SLEEP_EXIT_TIMEOUT {
+        std::thread::sleep(Duration::from_secs(1));
+        let running: Vec<String> = state.running.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned().collect();
+        let (n, l) = crate::ps4fake::release_all(&running, &only);
+        (fake, fake_left) = (fake + n, l);
+    }
+    // A game that was running at the start may have ended during the retry (rest mode kills it): its titles and images go too.
+    let running: Vec<String> = state.running.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned().collect();
+    for tid in skipped.into_iter().filter(|t| !running.contains(t)) {
+        unmount(&tid);
+        titles.push(tid);
     }
     let left: HashSet<String> = crate::register::controlled_titles(ours).unwrap_or_default().into_iter().collect();
-    // Rest mode keeps them, as ps4mount does: the hold dir is internal, the link dangles while the drive is off.
-    let (fake, fake_left) = if usb_only { (0, 0) } else { crate::ps4fake::release_all(&running) };
     // Rest mode keeps the image mounts whose image file stays powered.
     let keep: HashSet<PathBuf> = all.iter().filter(|(_, img)| usb_only && !crate::storage::on_ejectable(img, &all))
         .map(|(mp, _)| mp.clone()).collect();

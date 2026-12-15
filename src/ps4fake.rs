@@ -2,14 +2,14 @@
 //! gasb07, GPL-3.0-or-later). A fake-signed PS4 base `.pkg` gets the files a real install leaves behind, an
 //! `app.pkg` symlink in a hold dir under /system_data, a nullfs of that dir over /user/app/<TID>, and
 //! InstallAll; the system mounts the PFS at launch. Kraken never mounts a PS4 PFS or LVD itself.
-//! Console-tested on FW 13.60 with one game (base and merged packages); removal and moves are untested.
+//! Console-tested on FW 13.60 with one game (base and merged packages).
 
 use crate::register::Mnt;
 use crate::scan::Source;
 use kraken_mount_pkg::ps4fake as build;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::io::{self, ErrorKind, Write};
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::SystemTime;
@@ -63,6 +63,10 @@ fn read(path: &Path, len: u64) -> io::Result<Parts> {
         return Err(bad(format!("{} is not a CUSA title", pkg.title_id())));
     }
     let sfo = crate::scan::cnt_file(path, "param.sfo").ok_or_else(|| bad("no param.sfo"))?;
+    let category = crate::scan::sfo_string(&sfo, "CATEGORY").unwrap_or_default();
+    if !category.starts_with("gd") {
+        return Err(bad(format!("param.sfo CATEGORY {category} is not a game")));
+    }
     let app_ver = build::sfo_check(&sfo, &pkg).map_err(bad)?;
     let title = crate::scan::parse_sfo(&sfo)?.1;
     let playgo = crate::scan::cnt_file(path, "playgo-chunk.dat").ok_or_else(|| bad("no playgo-chunk.dat"))?;
@@ -115,11 +119,19 @@ fn system_path(p: &Path) -> PathBuf {
     p.strip_prefix("/data").map_or_else(|_| p.to_path_buf(), |rest| Path::new("/user/data").join(rest))
 }
 
-/// 0777 as ps4mount (the umask applies).
+/// The content_uri prefixes the system's launch check accepts for a PS4 package (SceShellCore 12.00 compares the
+/// prefix): /mnt/usb, /mnt/disc/, /user/, /host and /mnt/ext0/ps5. A package path outside them -- the M.2 drive is
+/// /mnt/ext1 -- fails at launch with an empty content_uri (0x80b2150f).
+fn accepted_content_uri(p: &str) -> bool {
+    ["/mnt/usb", "/mnt/disc/", "/user/", "/host", "/mnt/ext0/ps5"].iter().any(|pre| p.starts_with(pre))
+}
+
+/// 0777 as ps4mount (the umask applies). Written as `<path>.new` and renamed over `path` (every caller's dir exists,
+/// so it stays on one file system): a failed write never leaves a half file under the final name.
 fn put(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    use std::os::unix::fs::OpenOptionsExt;
-    fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o777).open(path).and_then(|mut f| f.write_all(bytes))
-        .map_err(|e| io::Error::new(e.kind(), format!("write {}: {e}", path.display())))
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".new");
+    crate::sys::write_atomic(path, &tmp, bytes, Some(0o777), false).map_err(|e| io::Error::new(e.kind(), format!("write {}: {e}", path.display())))
 }
 
 fn mkdirs(dir: &Path) -> io::Result<()> {
@@ -132,7 +144,8 @@ fn mkdirs(dir: &Path) -> io::Result<()> {
 pub fn place(src: &Source) -> io::Result<()> {
     let (tid, (_, dst)) = (&src.title_id, paths(&src.title_id)?);
     // Someone else's row (a real install on an unplugged drive, another tool): never written over.
-    if crate::register::in_app_db(tid) && !owned(tid) {
+    // Unreadable app.db: refused, not read as "not there" (it could be someone else's row).
+    if crate::register::app_db_has(tid).map_err(|e| io::Error::new(e.kind(), format!("{tid}: {e}")))? && !owned(tid) {
         return Err(err(format!("{tid}: in app.db but not Kraken Mount's; not fake-installed")));
     }
     // Its files are not rewritten while the system still holds the package.
@@ -145,7 +158,14 @@ pub fn place(src: &Source) -> io::Result<()> {
 fn place_in(root: &Path, pkg_path: &Path, tid: &str) -> io::Result<()> {
     let at = |abs: &str| root.join(abs.trim_start_matches('/'));
     let target = system_path(pkg_path);
-    let url = target.to_str().ok_or_else(|| bad("the package path is not UTF-8"))?;
+    let target_str = target.to_str().ok_or_else(|| bad("the package path is not UTF-8"))?;
+    // app.json and the PlayGo database carry the content_uri. When the package's own path is not an accepted
+    // prefix (accepted_content_uri: the M.2 drive), they name the mount point /user/app/<TID>/app.pkg instead:
+    // the nullfs of the hold dir puts the app.pkg link there, where a real install's package sits. The link keeps
+    // the real path, so the PFS is still mounted from the drive. Console-tested on FW 12.00 (CUSA00775 from
+    // /mnt/ext1/homebrew).
+    let mounted_pkg = format!("{APP}/{tid}/app.pkg");
+    let url: &str = if accepted_content_uri(target_str) { target_str } else { &mounted_pkg };
     let Parts { info: Info { pkg, app_ver, .. }, sfo, license, playgo, nptitle, npbind } = read(pkg_path, fs::metadata(pkg_path)?.len())?;
     if pkg.title_id() != tid {
         return Err(bad(format!("the package is {}", pkg.title_id())));
@@ -166,7 +186,8 @@ fn place_in(root: &Path, pkg_path: &Path, tid: &str) -> io::Result<()> {
     // changeinfo.xml and changeinfo_00..30.xml: entries 0x1260..0x127f.
     let changes = std::iter::once("changeinfo/changeinfo.xml".to_string()).chain((0..=30).map(|n| format!("changeinfo/changeinfo_{n:02}.xml")));
     for name in META.iter().map(|n| n.to_string()).chain(changes) {
-        if let Some(bytes) = crate::scan::cnt_file(pkg_path, &name) {
+        // 8 MiB per entry (not cnt_file's 32): a crafted package cannot make ~40 entries write 1.3 GiB of appmeta.
+        if let Some(bytes) = crate::scan::cnt_file_capped(pkg_path, &name, 8 << 20) {
             if name.starts_with("changeinfo/") {
                 mkdirs(&meta.join("changeinfo"))?;
             }
@@ -317,6 +338,12 @@ pub fn mounted(tid: &str) -> bool {
     paths(tid).is_ok_and(|(hold, dst)| top(&dst).ok().flatten().is_some_and(|m| ours(&m, &hold)))
 }
 
+/// The package a fake install of ours reads (its hold link, the system's path); None when the title has none.
+pub fn package(tid: &str) -> Option<PathBuf> {
+    let (hold, _) = paths(tid).ok()?;
+    fs::read_link(format!("{hold}/app.pkg")).ok()
+}
+
 /// The title's content id: of the package its hold link points at (`eligible`, memoized). None when that package
 /// cannot be read (drive gone): never guessed from another package of the same title.
 fn content_id(tid: &str) -> Option<String> {
@@ -340,11 +367,6 @@ pub fn footprint(tid: &str) -> u64 {
     dirs.extend(cid.iter().map(|c| format!("/user/playgo/app/{c}")));
     let lic = cid.iter().flat_map(|c| ["rif", "idx"].map(|x| format!("/user/license/fake{}.{x}", &c[..19])));
     dirs.iter().map(|d| crate::cache::du(Path::new(d))).sum::<u64>() + lic.filter_map(|f| fs::metadata(f).ok()).map(|m| m.len()).sum::<u64>()
-}
-
-/// Footprints of every title with a hold dir (`cache::total_size`).
-pub fn footprints() -> u64 {
-    fs::read_dir(HOLD).map_or(0, |rd| rd.flatten().filter_map(|e| e.file_name().into_string().ok()).map(|t| footprint(&t)).sum())
 }
 
 /// In app.db, the hold link exists and its d0.pdb exists (ps4mount title_state).
@@ -375,7 +397,9 @@ pub fn remove(tid: &str, running: &HashSet<String>) -> io::Result<()> {
         }
     }
     // Only a registration of ours is uninstalled: without our hold link it belongs to someone else.
-    if owned(tid) && crate::register::in_app_db(tid) {
+    // An unreadable app.db stops here, before the hold dir (the proof it is ours) is deleted.
+    let in_db = crate::register::app_db_has(tid).map_err(|e| io::Error::new(e.kind(), format!("{tid}: {e}; not removed")))?;
+    if owned(tid) && in_db {
         crate::register::uninstall(tid).map_err(|e| io::Error::new(e.kind(), format!("{tid}: {e}")))?;
     }
     match fs::remove_dir_all(&hold) {
@@ -384,13 +408,15 @@ pub fn remove(tid: &str, running: &HashSet<String>) -> io::Result<()> {
     }
 }
 
-/// Shutdown and Stop: unmounts every one of ours; (released, left). Running titles are left.
-pub fn release_all(running: &[String]) -> (usize, usize) {
+/// Shutdown and Stop: unmounts every one of ours; rest mode: those whose hold link target `only` takes.
+/// (released, left). Running titles are left.
+pub fn release_all(running: &[String], only: impl Fn(&Path) -> bool) -> (usize, usize) {
     let table = match crate::register::mount_table() {
         Ok(t) => t,
         Err(e) => {
             log!("PS4 fake installs: mount table: {e}; none released");
-            return (0, 0);
+            // Counted as left: eject refuses and rest mode retries.
+            return (0, 1);
         }
     };
     // The top layer of each /user/app/<TID>: the table is oldest first.
@@ -399,6 +425,10 @@ pub fn release_all(running: &[String]) -> (usize, usize) {
     let (mut released, mut left) = (0, 0);
     for (tid, m) in tops {
         if !paths(&tid).is_ok_and(|(hold, _)| ours(&m, &hold)) {
+            continue;
+        }
+        // No link (or an unreadable one): an empty path, which rest mode's filter keeps mounted.
+        if !only(&fs::read_link(format!("{HOLD}/{tid}/app.pkg")).unwrap_or_default()) {
             continue;
         }
         let _stack = crate::register::lock_stacks();

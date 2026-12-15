@@ -63,7 +63,13 @@ pub struct State {
     /// Held by the scan loop for a whole pass (scan, purge, build, register); delete takes it.
     pub work: Mutex<()>,
     pub low_space: AtomicBool,
-    pub cache_total: Mutex<u64>,
+    /// Cache bytes per title id (`cache::size`), set when that cache can have changed (main.rs `finish`, the soft
+    /// drain); their sum is `/api/state` `cache.size`. A title missing here has an unknown size (`soft::queue_sizes`).
+    pub cache_sizes: Mutex<HashMap<String, u64>>,
+    /// `/api/state` `scan` of the scan loop: ("start" | "scan" | "idle", done, total); "scan" counts only while `busy`.
+    pub scan: Mutex<(&'static str, usize, usize)>,
+    /// The soft drain while it walks: (titles walked, walked + queued).
+    pub check: Mutex<Option<(usize, usize)>>,
     /// Title ids registered by this run or with a built cache; launch::watch overlays only these.
     pub titles: Arc<Mutex<HashSet<String>>>,
     /// Title ids with a live game session (launch::watch); the scan loop pauses while non-empty.
@@ -87,7 +93,9 @@ impl State {
             waiting: Mutex::new(None),
             work: Mutex::new(()),
             low_space: AtomicBool::new(false),
-            cache_total: Mutex::new(0),
+            cache_sizes: Mutex::new(HashMap::new()),
+            scan: Mutex::new(("idle", 0, 0)),
+            check: Mutex::new(None),
             titles: Arc::new(Mutex::new(HashSet::new())),
             running: Arc::new(Mutex::new(HashSet::new())),
             rescan: Mutex::new(false),
@@ -100,6 +108,19 @@ impl State {
     pub fn update(&self, path: &Path, f: impl FnOnce(&mut Game)) {
         if let Some(g) = self.games.lk().iter_mut().find(|g| g.src.path == path) {
             f(g);
+        }
+    }
+
+    /// A title's cache size is unknown again: `soft::queue_sizes` walks it before the next drain.
+    pub fn forget_size(&self, tid: &str) {
+        self.cache_sizes.lk().remove(tid);
+    }
+
+    /// A title's cache size, for the total and its library entry.
+    pub fn set_size(&self, tid: &str, size: u64) {
+        self.cache_sizes.lk().insert(tid.to_string(), size);
+        for g in self.games.lk().iter_mut().filter(|g| g.src.title_id == tid && g.status != "duplicate") {
+            g.cache_size = size;
         }
     }
 
@@ -152,7 +173,7 @@ fn game_json(g: &Game, playgo_off: Option<&[String]>, crash: Option<&crate::cras
         "kind": kind,
         "packing": packing,
         "image": g.src.image.as_ref().map(|i| i.to_string_lossy()),
-        // A PS4 (CUSA) title (untested on a console).
+        // A PS4 (CUSA) title.
         "ps4": crate::scan::ps4(&g.src.title_id),
         "drive": g.src.drive,
         "size": g.src.size,
@@ -774,9 +795,7 @@ fn route(state: &Arc<State>, head: &str, body: &[u8], loopback: bool) -> Reply {
         }
         ("POST", "/api/quit") if loopback || body == b"shutdown" => {
             let user = body == b"shutdown";
-            // A newer copy waits for the scan pass: quitting mid-build would leave a cache without
-            // `.built`, which the next start empties (game-written files included). Held until exit,
-            // so no pass starts meanwhile.
+            // A newer copy waits for the scan pass; the lock is held until exit, so no pass starts meanwhile.
             if !user {
                 let Ok(work) = state.work.try_lock() else {
                     return reply(409, "text/plain", "a scan or build is in progress");
@@ -956,7 +975,10 @@ fn self_update(state: &State, body: &[u8]) -> Reply {
     if crate::install::active() {
         return reply(409, "text/plain", "an install is running");
     }
-    match crate::update::install(version, &|| state.paused(), &|| state.work.try_lock().is_ok()) {
+    if crate::files::active() {
+        return reply(409, "text/plain", "a file job is running");
+    }
+    match crate::update::install(version, &|| state.paused() || crate::install::active() || crate::files::active(), &|| state.work.try_lock().is_ok()) {
         Ok(()) => reply(200, "application/json", "{}"),
         Err((code, e)) => reply(code, "text/plain", e),
     }
@@ -1213,10 +1235,17 @@ fn api_state(state: &State) -> Vec<u8> {
     let tail = &lines[lines.len().saturating_sub(LOG_LINES)..];
     let mut running: Vec<String> = state.running.lk().iter().cloned().collect();
     running.sort();
+    // A pass wins over the soft drain; "scan" left behind by a pass that ended early counts as idle.
+    let (phase, done, total) = match (*state.scan.lk(), *state.check.lk()) {
+        (("scan", ..), c) if !state.busy.load(Ordering::SeqCst) => c.map_or(("idle", 0, 0), |(d, t)| ("check", d, t)),
+        (("idle", ..), Some((d, t))) => ("check", d, t),
+        (s, _) => s,
+    };
     let v = serde_json::json!({
         "version": env!("CARGO_PKG_VERSION"),
         "update": crate::update::available(),
         "busy": state.busy.load(Ordering::SeqCst),
+        "scan": {"phase": phase, "done": done, "total": total},
         "scan_off": state.scan_off.load(Ordering::SeqCst),
         "paused": !running.is_empty(),
         "waiting": *state.waiting.lk(),
@@ -1226,7 +1255,7 @@ fn api_state(state: &State) -> Vec<u8> {
         "drives": drives,
         "cache": {
             "path": cache::CACHES,
-            "size": *state.cache_total.lk(),
+            "size": state.cache_sizes.lk().values().sum::<u64>(),
             "free": free,
             "low_space": state.low_space.load(Ordering::SeqCst),
             "ampr_present": Path::new(cache::AMPR_DIR).join("libSceAmpr.sprx").is_file(),
@@ -1552,6 +1581,10 @@ pub(crate) fn safe_delete_source(src: &Source, roots: &[String]) -> Result<(), &
         || storage::drives().iter().any(|d| path == Path::new(&d.mount)) {
         return Err("source path is a protected root");
     }
+    // /system_ex/app/<TID> is our title stack: a delete there goes through it into the source and cache.
+    if path.starts_with("/system") || path.starts_with("/system_ex") {
+        return Err("source path is under a system folder");
+    }
     // An installed copy's files (/user/app/<TID>/app.pkg, /mnt/extN/user/app/...), even when a
     // custom scan root lists them as a .pkg duplicate.
     if path.to_string_lossy().contains("/user/app/") {
@@ -1811,9 +1844,6 @@ fn remove_image(src: &Source) -> std::io::Result<()> {
     fs::remove_file(image)
 }
 
-/// POST /api/uninstall/<TID>: the console's own uninstall of an installed game, then the listed duplicate
-/// copies and Kraken's cache of the title go. Every check runs before anything changes.
-// ponytail: synchronous, holds the request thread and the AppInst lock for the uninstall's duration (unknown on a console).
 /// The base .pkg of `tid` at `path` among the scan's packages, as a deletable Pkg source.
 fn base_pkg(state: &State, tid: &str, path: &str) -> Option<Source> {
     state.packages.lk().iter().find(|p| p.kind == PkgKind::Base && p.title_id == tid && p.path.as_os_str() == path)
@@ -1824,6 +1854,9 @@ fn base_pkg(state: &State, tid: &str, path: &str) -> Option<Source> {
 /// The title an uninstall runs for: post_install refuses it, so no job can start or be queued after the queue check.
 static UNINSTALLING: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
+/// POST /api/uninstall/<TID>: the console's own uninstall of an installed game, then the listed duplicate
+/// copies and Kraken's cache of the title go. Every check runs before anything changes.
+// ponytail: synchronous, holds the request thread and the AppInst lock for the uninstall's duration.
 fn uninstall(state: &State, tid: &str, body: &[u8]) -> Reply {
     let (_work, src) = match lock_title(state, tid) {
         Ok(x) => x,
@@ -1924,6 +1957,8 @@ fn uninstall_title(state: &State, tid: &str, src: &Source, body: &[u8]) -> Reply
         }
     }
     let cache = cache::dir(tid);
+    // Before the delete: one that fails midway is walked again.
+    state.forget_size(tid);
     if cache.exists() {
         match fs::remove_dir_all(&cache) {
             Ok(()) => log!("{tid}: deleted the cache {}", cache.display()),
@@ -2002,6 +2037,8 @@ fn delete(state: &State, tid: &str, body: &[u8]) -> Reply {
     state.games.lk().retain(|g| g.src.path != src.path);
     state.wake();
     let cache_dir = cache::dir(tid);
+    // Before the delete: one that fails midway is walked again.
+    state.forget_size(tid);
     if cache_dir.exists() {
         if let Err(e) = fs::remove_dir_all(&cache_dir) {
             log!("{tid}: delete cache {}: {e}", cache_dir.display());
@@ -2078,6 +2115,8 @@ fn uninstall_keep(state: &State, tid: &str, expect: Option<&[u8]>) -> Result<ser
         log!("{tid}: unmount {path}: {e}");
         return Err(fail(409, libc::EBUSY, e.to_string()));
     }
+    // A removed fake install's footprint is gone.
+    state.forget_size(tid);
     // ponytail: a non-UTF-8 source path is excluded by its lossy text, which then matches nothing.
     let Some(entry) = exclude_entry(&path) else {
         log!("{tid}: uninstall refused: {path} is not an absolute path");
@@ -2172,6 +2211,7 @@ fn delete_hidden(state: &State, body: &[u8]) -> Reply {
             log!("{tid}: delete hidden {path}: remove: {e}");
             return reply(409, "text/plain", e.to_string());
         }
+        state.forget_size(&tid);
     }
     if registered {
         if let Err(e) = register::unmount_title(&tid) {
@@ -2273,6 +2313,9 @@ fn scanpath(state: &State, body: &[u8]) -> Reply {
     let (Some(path), Some(on)) = (b.get("path").and_then(|v| v.as_str()).and_then(exclude_entry), b.get("on").and_then(|v| v.as_bool())) else {
         return reply(400, "text/plain", "expected {path: an absolute path, on: bool}");
     };
+    if on && (Path::new(&path).starts_with("/system") || Path::new(&path).starts_with("/system_ex")) {
+        return reply(400, "text/plain", "system folders are not scanned");
+    }
     if on && !Path::new(&path).is_dir() {
         return reply(404, "text/plain", "not a folder");
     }
@@ -2328,11 +2371,8 @@ fn unhide_all(state: &State) -> Reply {
     }
 }
 
-/// The only dir delete_backport removes: the one the scan recorded, `<TID>*` in a `backports` dir.
-fn backport_ok(tid: &str, recorded: Option<&Path>, target: &Path) -> Result<(), &'static str> {
-    if recorded != Some(target) {
-        return Err("not the backport the scan found");
-    }
+/// The only dir delete_backport removes: `<TID>*` in a `backports` dir.
+fn backport_ok(tid: &str, target: &Path) -> Result<(), &'static str> {
     if !target.is_absolute() || target.components().any(|c| !matches!(c, Component::RootDir | Component::Normal(_))) {
         return Err("backport path is not a safe absolute path");
     }
@@ -2352,9 +2392,8 @@ fn delete_backport(state: &State, tid: &str) -> Result<(), Fail> {
 
 fn delete_backport_locked(state: &State, tid: &str, src: Source) -> Result<(), Fail> {
     let Some(bp) = src.backport.clone() else { return Err(fail(404, libc::ENOENT, "no backport")) };
-    let recorded = state.source(tid).and_then(|s| s.backport);
     let not_dir = |p: &Path| fs::symlink_metadata(p).map_or(true, |m| !m.is_dir());
-    let checked = backport_ok(tid, recorded.as_deref(), &bp)
+    let checked = backport_ok(tid, &bp)
         .and_then(|()| if not_dir(&bp) || bp.parent().is_some_and(not_dir) { Err("backport is missing or a symlink") } else { Ok(()) });
     if let Err(reason) = checked {
         log!("{tid}: backport delete rejected {}: {reason}", bp.display());
@@ -2580,16 +2619,17 @@ fn eject(state: &State, body: &[u8]) -> Reply {
     if state.paused() {
         return reply(409, "text/plain", "a game is running");
     }
+    // Held to the end: no install or Files job on the drive starts while it is released.
+    let Ok(_hold) = crate::install::hold_drive(&format!("{path}/")) else {
+        log!("eject {path} refused: an install from it is running or queued");
+        return reply(409, "text/plain", "an install is running");
+    };
+    // After the hold, so a Files job cannot start in between (files::start checks install::ejecting).
     // ponytail: any Files job refuses (its paths may be on any drive); a stuck job blocks eject until cancelled.
     if crate::files::active() {
         log!("eject {path} refused: a file job is running");
         return reply(409, "text/plain", "a file job is running");
     }
-    // Held to the end: no install from the drive is queued while it is released.
-    let Ok(_hold) = crate::install::hold_drive(&format!("{path}/")) else {
-        log!("eject {path} refused: an install from it is running or queued");
-        return reply(409, "text/plain", "an install is running");
-    };
     // ponytail: the drive's identity is taken now, not when the page was drawn; a drive swapped in
     // between is ejected. Harmless: it is only an unmount.
     // An unreadable table fails closed: the dependency checks below need it.
@@ -2612,8 +2652,7 @@ fn eject(state: &State, body: &[u8]) -> Reply {
         .iter()
         .filter_map(|(on, from, _)| {
             let tid = on.strip_prefix("/system_ex/app/").filter(|t| crate::scan::valid_tid(t))?;
-            let from = from.strip_prefix("<above>:").unwrap_or(from);
-            (from == path || from.starts_with(&format!("{path}/"))).then_some(tid)
+            (*from == path || from.starts_with(&format!("{path}/"))).then_some(tid)
         })
         .collect();
     tids.sort_unstable();
@@ -2639,6 +2678,17 @@ fn eject(state: &State, body: &[u8]) -> Reply {
             state.wake();
             return reply(409, "text/plain", e.to_string());
         }
+    }
+    // PS4 fake installs whose package is on the drive: their nullfs holds it. Prefix test on the drive path is enough:
+    // the hold link may be the /user/data form of a /data path, but /data is never ejectable. The scan remounts them.
+    let running: Vec<String> = state.running.lk().iter().cloned().collect();
+    // An unreadable hold link (empty path) may point here: released too, the scan mounts it again.
+    let (_, left) = crate::ps4fake::release_all(&running, |p| p.as_os_str().is_empty() || p.starts_with(&prefix));
+    if left > 0 {
+        log!("eject {path}: {left} PS4 fake install(s) still in use");
+        drop(work);
+        state.wake();
+        return reply(409, "text/plain", "a PS4 game's package on this drive is still in use; try again in a moment");
     }
     // The launch watcher does not take `work`: a game may have started since the check above (SMP
     // rechecks too). ponytail: a game starting between here and the IPMI call is not caught; its
@@ -2681,7 +2731,14 @@ fn eject_and_confirm(path: &str, source: &str, fsid: u64) -> Reply {
     reply(502, "text/plain", "unmount not confirmed; keep the drive connected and refresh")
 }
 
-/// The first of `names` in the source's sce_sys, else in /user/appmeta/<TID>/, else (a pkg) in the .pkg.
+/// Game art: the page asks for it with `?v=<cache_built>`, so a new build is a new URL and the browser may keep it
+/// 30 days without asking; the page then shows covers before the payload answers.
+fn art(png: Vec<u8>) -> Reply {
+    Reply { cache: "max-age=2592000", ..reply(200, "image/png", png) }
+}
+
+/// The first of `names` in the source's sce_sys, else in /user/appmeta/<TID>/, else (a pkg) in the .pkg, else (PS4) in
+/// the base .pkg or an installed game's app.pkg.
 fn image(state: &State, tid: &str, names: &[&str]) -> Reply {
     if !crate::scan::valid_tid(tid) {
         return not_found();
@@ -2693,24 +2750,26 @@ fn image(state: &State, tid: &str, names: &[&str]) -> Reply {
         for name in names {
             let path = crate::scan::ci_path(dir, name);
             if let Ok(png) = crate::scan::read_capped(&path, 32 << 20) {
-                return reply(200, "image/png", png);
+                return art(png);
             }
         }
     }
+    // An installed PS4 game whose appmeta has no images (extended storage): its own app.pkg, below.
+    let own = src.as_ref().filter(|s| s.kind == Kind::Installed && crate::scan::ps4(tid)).map(|s| s.path.join("app.pkg"));
     // A pkg whose cache is not built (yet, or it failed): straight from the .pkg.
     if let Some(src) = src.filter(|s| s.kind == Kind::Pkg) {
         for name in names {
             match cache::pkg_file(&src.path, &format!("sce_sys/{name}")) {
-                Ok(png) => return reply(200, "image/png", png),
+                Ok(png) => return art(png),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => log!("{tid}: image {name} from {}: {e}", src.path.display()),
             }
         }
     }
-    // A PS4 base .pkg (an install-only card): its container's sce_sys entries.
-    let pkg = state.packages.lk().iter().find(|p| p.kind == PkgKind::Base && p.title_id == tid).map(|p| p.path.clone());
+    // A PS4 base .pkg (an install-only card), else the installed game's app.pkg: its container's sce_sys entries.
+    let pkg = state.packages.lk().iter().find(|p| p.kind == PkgKind::Base && p.title_id == tid).map(|p| p.path.clone()).or(own);
     if let Some(png) = pkg.and_then(|pkg| names.iter().find_map(|name| crate::scan::cnt_file(&pkg, name))) {
-        return reply(200, "image/png", png);
+        return art(png);
     }
     not_found()
 }

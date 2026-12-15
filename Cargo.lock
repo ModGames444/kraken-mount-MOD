@@ -249,7 +249,7 @@ dependencies = [
 
 [[package]]
 name = "kraken-mount"
-version = "0.5.0-abyss"
+version = "0.5.1-abyss"
 dependencies = [
  "blake3",
  "kraken-mount-pkg",

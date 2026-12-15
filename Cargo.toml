@@ -1,6 +1,6 @@
 [package]
 name = "kraken-mount"
-version = "0.5.0-abyss"
+version = "0.5.1-abyss"
 edition = "2021"
 license = "GPL-3.0-or-later"
 
@@ -25,9 +25,8 @@ qrcode = { version = "0.15", default-features = false }
 ps5-dump-forge-pfs = { git = "https://github.com/quer3q/ps5-dump-forge", rev = "1ad9c12215e0e11036b4b72cd21f7e2e6c5ca806" }
 ps5upload-fpkg = { git = "https://github.com/quer3q/ps5-dump-forge", rev = "1ad9c12215e0e11036b4b72cd21f7e2e6c5ca806" }
 
-# blake3 (transitiva via ps5-dump-forge) compila por defecto un backend en C/ensamblador
-# que prospero-clang rechaza para el target PS5. La feature `pure` fuerza la version 100%
-# Rust (sin C). Declararla aqui activa `pure` para todo el arbol por unificacion de features.
+# blake3 (transitiva via ps5-dump-forge): su backend en C/ensamblador no compila
+# para el target PS5; `pure` fuerza la version 100% Rust para todo el arbol.
 blake3 = { version = "1", features = ["pure"] }
 
 # Kraken decoding is hot during cache builds.
