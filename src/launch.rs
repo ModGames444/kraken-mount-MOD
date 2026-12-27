@@ -30,6 +30,11 @@ const KEPT_RETRY_MS: u64 = 5_000;
 /// The overlay outlives an exit this long: an exit-spawned ELF (~0.4 s later) execs in the same
 /// sandbox, which cannot take a new overlay (EBUSY).
 const EXIT_GRACE_MS: u64 = 3000;
+/// ShellCore's nullfs on common/lib, always below our overlay.
+const SYSTEM_LIB: &str = "/system/common/lib";
+/// poll_rests: the wait after a session's cleanup, and between looks.
+const REST_WAIT_MS: u64 = 2000;
+const REST_TRIES: u32 = 5;
 /// SMP: unresolved exec pids are kept up to 32 and repolled for up to 11 s.
 const PENDING_MAX: usize = 32;
 const PENDING_TIMEOUT_MS: u64 = 11_000;
@@ -208,6 +213,23 @@ fn try_mounts() -> Option<Vec<Top>> {
             None
         }
     }
+}
+
+/// The writable nullfs of `from` at `path` that `Session::mount_app0` made, from `all` (oldest first):
+/// one over a read-only mount of `path`, the only place mount_app0 puts it. A writable /app0 with
+/// nothing read-only under it is the system's own (seen for homebrew folders, whoever launched them):
+/// unmounted by an adopted session at exit, it powered the console off (CE-108262-9).
+fn our_app0(all: &[Top], path: &str, from: &str) -> Vec<libc::fsid_t> {
+    let mut over_ro = false;
+    let mut ours = Vec::new();
+    for m in all.iter().filter(|m| m.on == path) {
+        if m.rdonly {
+            over_ro = true;
+        } else if over_ro && m.fstype == "nullfs" && m.from == from {
+            ours.push(m.fsid);
+        }
+    }
+    ours
 }
 
 /// SMP sandbox_mount_matches(overlay = true): a unionfs whose source (minus "<above>:") is `src`.
@@ -397,6 +419,8 @@ struct Session {
     seen: u64,
     /// A fake-signed launch not exec'd yet: the exec, or its absence, is the kstuff verdict.
     kstuff: bool,
+    /// A layer of ours was mounted or adopted on common/lib: only then does the end get a Rest.
+    overlaid: bool,
 }
 
 /// An installed title's nsfs.rs redirects: the backport's loose files, and with hide_ampr
@@ -434,7 +458,7 @@ impl Session {
             .filter(|w| w.backport.is_some() || w.hide_ampr);
         Session {
             tid: tid.to_string(), lib: None, srcs, layers: Vec::new(), data: Vec::new(), made: Vec::new(), drives: None, drive_tries: Vec::new(), ready: None, pids: Vec::new(), cleanup: None, kept: false, no_game: false, grace: None, no_pid: false,
-            exits: Vec::new(), backport, redirected: None, seen: now_ms(), kstuff: !ps4 && fake_signed(tid, installed),
+            exits: Vec::new(), backport, redirected: None, seen: now_ms(), kstuff: !ps4 && fake_signed(tid, installed), overlaid: false,
         }
     }
 
@@ -519,6 +543,7 @@ impl Session {
         match top_mount(lib) {
             Ok(t) if t.on == lib && t.fstype == "unionfs" => {
                 self.layers.push(t.fsid);
+                self.overlaid = true;
                 tlog!("{} overlay MOUNTED ({why}, nmount {} ms): {src} -> {lib}", self.tid, now_ms() - t0);
                 true
             }
@@ -541,6 +566,17 @@ impl Session {
         }
         if std::path::Path::new(FONTS).is_dir() {
             self.mount_dir(&format!("{}{FONTS}", sandbox_dir(lib)), FONTS, libc::MNT_RDONLY as i32);
+        }
+    }
+
+    /// An empty fakelib: by overlay_off (every PS4 title) only the fonts, else what an overlay session gets.
+    fn mount_bare(&mut self, lib: &str) {
+        if crate::scan::ps4(&self.tid) || crate::cache::overlay_off_state(&self.tid) {
+            tlog!("{} overlay_off: no /data or drive mounts", self.tid);
+            self.mount_fonts(lib);
+        } else {
+            tlog!("{} empty fakelib: no overlay; mounting /data and drives", self.tid);
+            self.mount_data(lib);
         }
     }
 
@@ -777,9 +813,13 @@ impl Session {
             if let Ok(t) = top_mount(&lib) {
                 if t.on == lib {
                     match self.srcs.iter().position(|x| is_our_overlay(&t, x)) {
-                        None if self.srcs.is_empty() => self.mount_fonts(&lib),
-                        Some(i) if i + 1 == self.srcs.len() => tlog!("{tid} common/lib already has our overlay: {lib}"),
+                        None if self.srcs.is_empty() => self.mount_bare(&lib),
+                        Some(i) if i + 1 == self.srcs.len() => {
+                            self.overlaid = true;
+                            tlog!("{tid} common/lib already has our overlay: {lib}")
+                        }
                         Some(i) => {
+                            self.overlaid = true;
                             tlog!("{tid} common/lib has our layer {}; mounting the rest", self.srcs[i]);
                             self.mount(i + 1, "sandbox");
                         }
@@ -884,6 +924,28 @@ impl Session {
     }
 }
 
+/// A sandbox whose session ended with our overlay over ShellCore's common/lib (poll_rests).
+struct Rest {
+    name: String,
+    tid: String,
+    lib: String,
+    /// now_ms of the next look.
+    next: u64,
+    tries: u32,
+    /// The last look found only ShellCore's nullfs.
+    seen: bool,
+}
+
+/// The mounts of `all` at or under the sandbox dir `root`.
+fn mounts_in<'a>(all: &'a [Top], root: &str) -> Vec<&'a Top> {
+    all.iter().filter(|m| m.on.strip_prefix(root).is_some_and(|r| r.is_empty() || r.starts_with('/'))).collect()
+}
+
+/// The sandbox's mounts are down to ShellCore's own nullfs on `lib`.
+fn only_system_lib(left: &[&Top], lib: &str) -> bool {
+    matches!(left, [m] if m.on == lib && m.fstype == "nullfs" && m.from == SYSTEM_LIB)
+}
+
 /// The dirs of `made` at or above `gone`, minus any still above a `mounted` path; deepest first.
 fn dirs_to_remove(made: &[String], gone: &str, mounted: &[&str]) -> Vec<String> {
     let within = |p: &str, d: &str| p == d || p.strip_prefix(d).is_some_and(|r| r.starts_with('/'));
@@ -951,6 +1013,7 @@ struct Watcher {
     known: HashSet<String>,
     /// Keyed by sandbox dir name ("PPSA00000_000").
     sessions: HashMap<String, Session>,
+    rests: Vec<Rest>,
     /// SysCore descendants that exec'd without a title id yet: (pid, give-up time).
     pending: Vec<(libc::pid_t, u64)>,
     /// now_ms of the next drive alias sync (poll_drives).
@@ -992,7 +1055,7 @@ pub fn watch(titles: Arc<Mutex<HashSet<String>>>, running: Arc<Mutex<HashSet<Str
     WAKE_KQ.store(if user_ok { kq } else { -1 }, Ordering::SeqCst);
     tlog!("watching {SANDBOX_ROOT} ({})", if vnode_ok { "EVFILT_VNODE" } else { "polling every 250 ms" });
     let known = list(SANDBOX_ROOT).unwrap_or_default().into_iter().collect();
-    let mut w = Watcher { kq, titles, running, known, sessions: HashMap::new(), pending: Vec::new(), next_sync: 0 };
+    let mut w = Watcher { kq, titles, running, known, sessions: HashMap::new(), rests: Vec::new(), pending: Vec::new(), next_sync: 0 };
     w.adopt();
     w.poll_cleanups();
     w.publish();
@@ -1020,6 +1083,10 @@ pub fn watch(titles: Arc<Mutex<HashSet<String>>>, running: Arc<Mutex<HashSet<Str
                 let d = next.saturating_sub(now);
                 wait = Some(wait.map_or(d, |x| x.min(d)));
             }
+        }
+        for r in &w.rests {
+            let d = r.next.saturating_sub(now);
+            wait = Some(wait.map_or(d, |x| x.min(d)));
         }
         let ts = wait.map(|ms| libc::timespec { tv_sec: (ms / 1000) as _, tv_nsec: ((ms % 1000) * 1_000_000) as _ });
         let tsp = ts.as_ref().map_or(std::ptr::null(), |t| t as *const _);
@@ -1063,6 +1130,7 @@ pub fn watch(titles: Arc<Mutex<HashSet<String>>>, running: Arc<Mutex<HashSet<Str
         w.poll_drives();
         w.poll_kstuff();
         w.poll_cleanups();
+        w.poll_rests();
         w.publish();
         w.poll_sleep();
     }
@@ -1111,6 +1179,7 @@ impl Watcher {
                 if let Some(src) = ours.iter().find(|x| is_our_overlay(m, x)) {
                     s.layers.push(m.fsid);
                     s.srcs.push(src.clone());
+                    s.overlaid = true;
                 }
             }
             // Ours only: from == the alias itself (ShellCore's own /data is from /user/data).
@@ -1127,11 +1196,12 @@ impl Watcher {
                 s.data.push((path.clone(), m.fsid));
             }
             // Our writable /app0 before /app0/kraken (data unmounts last-in first). Not for an
-            // installed title: its /app0 can be the system's own rw nullfs.
+            // installed title: its /app0 can be the system's own rw nullfs. Nor for any other /app0
+            // that is writable without us (`our_app0`), as a homebrew folder's is.
             let (path, from) = (format!("{root}/app0"), format!("/system_ex/app/{tid}"));
             if titles.contains(&tid) && !matches!(crate::cache::stamp_kind(&tid).as_deref(), Some(crate::cache::STAMP_INSTALLED | crate::cache::STAMP_PS4PKG)) {
-                for m in all.iter().filter(|m| m.on == path && m.fstype == "nullfs" && m.from == from && !m.rdonly) {
-                    s.data.push((path.clone(), m.fsid));
+                for fsid in our_app0(all, &path, &from) {
+                    s.data.push((path.clone(), fsid));
                 }
             }
             let pkg_dir = crate::cache::pkg_source(&tid)
@@ -1224,10 +1294,6 @@ impl Watcher {
             old.unmount_pass();
         }
         let mut s = Session::new(tid);
-        // Still a session: `running` must hold the title, and it gets the fonts.
-        if s.srcs.is_empty() {
-            tlog!("{tid} empty fakelib, nothing to overlay; not mounting");
-        }
         s.ready = Some((s.seen, false));
         if s.ready_step(name) {
             self.sessions.insert(name.to_string(), s);
@@ -1357,6 +1423,7 @@ impl Watcher {
             s.ready = None;
         }
         let top = s.top_layer();
+        s.overlaid |= top.is_some();
         let on_top = top.is_some_and(|i| i + 1 == s.srcs.len());
         tlog!("{tid} exec pid={pid} sandbox={name}: overlay {}", if on_top { "already there" } else { "MISSING" });
         s.grace = None;
@@ -1369,10 +1436,7 @@ impl Watcher {
             None => tlog!("{tid} exec pid={pid}: no <x>/common/lib in {name}"),
             // A reused session: the exit took /data and the USB mounts (mount_dir keeps what is left).
             Some(lib) if on_top => s.mount_data(&lib),
-            Some(lib) if s.srcs.is_empty() => {
-                tlog!("{tid} empty fakelib, nothing to overlay; not mounting");
-                s.mount_fonts(&lib);
-            }
+            Some(lib) if s.srcs.is_empty() => s.mount_bare(&lib),
             // A failed overlay still gets /data and /app0/kraken: without them ng cannot open the .pkg.
             Some(lib) if top.is_some() => {
                 if !s.mount(top.map_or(0, |i| i + 1), "exec fallback") {
@@ -1550,10 +1614,80 @@ impl Watcher {
         for name in done {
             if let Some(s) = self.sessions.remove(&name) {
                 s.recheck_exits();
+                if let Some(lib) = s.lib.filter(|_| s.overlaid) {
+                    self.rests.retain(|r| r.name != name);
+                    self.rests.push(Rest { name, tid: s.tid.clone(), lib, next: now + REST_WAIT_MS, tries: 0, seen: false });
+                }
                 // SMP sm_game_lifecycle.c: the system rewrites snd0info while a title runs. Own
                 // thread: a busy app.db must not hold the watcher.
                 crate::register::spawn_snd0info(&s.tid, 0);
             }
         }
+    }
+
+    /// ShellCore unmounts common/lib once at an exit: that takes our overlay, and its own nullfs
+    /// below stays until the console restarts, with the sandbox dir, which SMP and other tools read
+    /// as a running game. It goes here, after the teardown: only as the sandbox's last mount in two
+    /// looks in a row, with no process of the title, never forced; then the empty dirs.
+    fn poll_rests(&mut self) {
+        let now = now_ms();
+        let Watcher { rests, sessions, .. } = self;
+        if rests.iter().all(|r| now < r.next) {
+            return;
+        }
+        rests.retain_mut(|r| {
+            // A new launch in this sandbox: the end of its session brings it back here.
+            if sessions.contains_key(&r.name) {
+                return false;
+            }
+            if now < r.next {
+                return true;
+            }
+            r.next = now + REST_WAIT_MS;
+            // Started again, in a sandbox of its own: no try is used up while it runs.
+            if sessions.values().any(|s| s.tid == r.tid) || find_title_pid(&r.tid).is_some() {
+                r.seen = false;
+                return true;
+            }
+            r.tries += 1;
+            let root = format!("{SANDBOX_ROOT}/{}", r.name);
+            let Some(all) = try_mounts() else {
+                r.seen = false;
+                return r.tries < REST_TRIES;
+            };
+            let left = mounts_in(&all, &root);
+            if left.is_empty() {
+                return false;
+            }
+            let only = only_system_lib(&left, &r.lib);
+            if only && !r.seen {
+                r.seen = true;
+                return true;
+            }
+            r.seen = only;
+            let why = if !only {
+                format!("{} mount(s) left, {} on {}", left.len(), left[0].fstype, left[0].on)
+            } else {
+                match sys::unmount(&r.lib, 0) {
+                    Ok(()) => {
+                        tlog!("{} common/lib of the ended sandbox UNMOUNTED: {}", r.tid, r.lib);
+                        // <sandbox>/<x>/common/lib up to <sandbox>.
+                        for d in std::path::Path::new(&r.lib).ancestors().take(4) {
+                            if let Err(e) = std::fs::remove_dir(d) {
+                                tlog!("{} sandbox dir kept ({e}): {}", r.tid, d.display());
+                                break;
+                            }
+                        }
+                        return false;
+                    }
+                    Err(e) => format!("unmount failed: {e}"),
+                }
+            };
+            if r.tries < REST_TRIES {
+                return true;
+            }
+            tlog!("{} ended sandbox kept ({why}): {root}", r.tid);
+            false
+        });
     }
 }

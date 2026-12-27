@@ -1,4 +1,4 @@
-# Kraken Mount design
+# Kraken Mount MOD design
 
 A Rust PS5 ELF payload (`src/`). It finds games on the internal SSD and on USB/extended drives,
 keeps a per-game cache on the internal SSD, registers each game on the home screen and, at
@@ -14,7 +14,7 @@ only into a cache's `fakelib/`, never into `/data/krakenmount/ampr/`.
 `crates/kraken-mount-pkg` reads debug FPKGs (the reader plus its Kraken block decoder, module `decoder`). Its module `ps4fake`
 (port of ps4mount `src/build.c`) builds the files a PS4 package install leaves behind (`app.json`, `app.pbm`, `app.xml`, `pfs.pbm`,
 `d0.pdb`, the patch variants, the license `.rif`/`.idx`) from plain values, with no file I/O; its test compares them byte for byte with
-ps4mount's own output. `src/ps4fake.rs` calls it (PS4 fake install, below); `sfo_check` (the ids of a package's `param.sfo` against its header, ps4mount `pkg.c` `sfo_parse`) and `id_like` are the checks that run before anything is written. Console-tested once (FW 13.60, one game): the files it writes were accepted at launch.
+ps4mount's own output. `src/ps4fake.rs` calls it (PS4 fake install, below); `sfo_check` (the ids of a package's `param.sfo` against its header, ps4mount `pkg.c` `sfo_parse`) and `id_like` are the checks that run before anything is written.
 
 ## Supported sources (nothing else)
 - **FPKG**: a dump-forge debug `.pkg` file directly in a scan root.
@@ -34,12 +34,12 @@ ps4mount's own output. `src/ps4fake.rs` calls it (PS4 fake install, below); `sfo
   **Folder** source (`Source.path` = that folder in the mount, `Source.image` = the image file,
   `Source.size` = the image size, `drive` = the image's drive).
 - **PS4 title** (`CUSA` id, `scan::ps4`; folders and images SMP's way): a folder with `eboot.bin` + `sce_sys/param.sfo`, or an image holding one (Images). A PS4 base `.pkg` is a **PS4 fake install** source when it passes the checks below,
-  else an install-only Install tab row (kind `game`). Kraken never mounts a PS4 PFS or LVD itself (console-tested: it fails, one option set panicked the kernel);
+  else an install-only Install tab row (kind `game`). Kraken never mounts a PS4 PFS or LVD itself (it fails, and one option set panics the kernel);
   the Files tab can unpack a `.pkg` into a folder (`Fs::Ps4Pkg`, `image::ps4_magic`). Title id, name and version come from `param.sfo` (`scan::parse_sfo`:
   TITLE_ID, TITLE, APP_VER). `scan::parse_game` takes bytes by `\0PSF` magic, else `param.json`; `scan::read_game` reads a game folder: when
   `param.json` gives no valid titleId (a PS4 pkg's `sce_sys/param.json` holds only `gameIntent`) and a `param.sfo` exists,
   the sfo decides. A PS4 title has no ampr-emu-ng, no dlc_emu/pgo_stub, no fakelib overlay, no NSFS redirects, no snd0info. Its patch and
-  DLC `.pkg` files go to the Install tab (the console installer; Kraken never unpacks a patch). A PS4 patch needs the base installed: on a title only registered by Kraken the installer fails with 0x80020002 (seen on a console), so it is refused as for PS5. Console-tested on FW 13.60 with one game: a folder registers and launches (its trophies fail with 0x80551618), and install, patch and DLC work through the installer.
+  DLC `.pkg` files go to the Install tab (the console installer; Kraken never unpacks a patch). A PS4 patch needs the base installed: on a title only registered by Kraken the installer fails with 0x80020002, so it is refused as for PS5. A folder registers and launches (trophies of a PS4 folder fail with 0x80551618); install, patch and DLC go through the installer.
 - **PS4 fake install** (`Kind::Ps4Pkg`, rank 1 like `Kind::Pkg`, port of ps4mount; source = the `.pkg`): a PS4 base `.pkg` (`\x7FCNT`, `PkgKind::Base`, `CUSA` id) in a scan
   root whose `ps4fake::eligible` holds: header parses and `pkg_size` equals the file length (a cut copy never registers), `param.sfo` ids pass
   `kraken_mount_pkg::ps4fake::sfo_check` (TITLE_ID, CONTENT_ID, APP_VER, VERSION shaped and equal to the header's; ps4mount: a damaged sfo has
@@ -47,13 +47,13 @@ ps4mount's own output. `src/ps4fake.rs` calls it (PS4 fake install, below); `sfo
   Also required: no real install (`installed::copy_in` None) and no `/user/patch/<TID>`. Memoized by (path, size, mtime); a package failing any check stays
   the install-only row, its reason in `error`. Files, mounts and flow: see Flow, Paths and Register. Name and version from `param.sfo`; the package also stays in `packages`
   (the Install tab). Two such base packages of one title id (equal rank, #170): the higher `APP_VER` (`MM.mm`, compared numerically; an unparsable one loses to a parsable one; equal keeps scan order) is the source, the other a duplicate; a nested one never beats a holder (`scan::claim_with`, only this call site passes the tie-break, PS5 ties are unchanged). `ps4fake::place` writes each file as `<name>.new` and renames it over the final name; `META` and `changeinfo` entries over 8 MiB are skipped with a log line (`scan::cnt_file_capped`; `cnt_file` caps at 32 MiB). `place` refuses and `remove` returns an error (hold dir kept) when app.db cannot be read (`register::app_db_has`). A patch for a fake-installed title is not supported (refused on the Install tab as for a PS5 patch: the title is not installed); DLC goes
-  to the console installer. Console-tested on FW 13.60 with one game, its base package and a merged base + update package: registered, launched, trophies registered.
+  to the console installer. A base package and a merged base + update package both register, launch and register their trophies.
   The content_uri (`app.json`, `d0.pdb`) is the package's path when it begins with a prefix the launch check accepts (`/mnt/usb`, `/mnt/disc/`, `/user/`,
   `/host`, `/mnt/ext0/ps5`; `/data` is named `/user/data`), else the mount point `/user/app/<TID>/app.pkg` (`ps4fake::accepted_content_uri`): from the
-  M.2 drive (`/mnt/ext1`) its own path failed at launch with an empty content_uri (0x80b2150f), the mount point launched (FW 12.00, one game).
+  M.2 drive (`/mnt/ext1`) its own path failed at launch with an empty content_uri (0x80b2150f), the mount point launches.
 - Any drive. The cache is always on the internal SSD.
 - **Installed**: a game installed on the console (`/user/app/<TID>` or `/mnt/ext{0,1}/user/app/<TID>`, see
-  Installed games). Never registered by Kraken Mount; it keeps a fakelib-only cache for the launch overlay. With
+  Installed games). Never registered by Kraken Mount MOD; it keeps a fakelib-only cache for the launch overlay. With
   `ampr_installed` (per title) an internal debug FPKG install is a pkg source instead: built from its `app.pkg` and
   only mounted at `/system_ex/app/<TID>` (see Flow). An FPKG game, or a patch/DLC `.pkg` in a scan root, can be installed from the web UI (Install).
 
@@ -159,11 +159,15 @@ ps4mount's own output. `src/ps4fake.rs` calls it (PS4 fake install, below); `sfo
 | `/system_data/krakenmount/app/<TID>/` | PS4 fake install hold dir (`ps4fake::HOLD`; under /system_data because /user holds no symlinks): `app.pkg` (a symlink to the `.pkg`), `app.json`, `app.pbm`(+`.backup`), `app.xml`; nullfs-mounted over `/user/app/<TID>`. Beside it the files a PS4 install leaves (`/user/appmeta/<TID>`, `/system_data/priv/appmeta/<TID>`, `/user/license/fake<P>.rif`/`.idx`, `/system_data/playgo/<TID>/pfs.pbm`, `/user/playgo/app/<CID>/00/d0.pdb`+`d1.pdb`), all written by `ps4fake::place`; only the hold dir is deleted by Kraken |
 | `/data/krakenmount/scan_memo.json` | disk copy of the scan's read memos (`src/memo.rs`, Fast start): `{v, ver, lang, e: {"<kind>\|<path>": [size, mtime secs, mtime nanos, value]}}`; written through `.tmp` + rename at the end of a scan that added an entry; ignored when missing, corrupt, of another format `v`, payload version or title language |
 | `/data/krakenmount/last_pass.json` | the last full pass's library (Fast start): `{key: {v, ver, lang, paths, depth, backports}, games, duplicates, packages, ready: [TID]}`; written through `.tmp` + rename after a full pass when it changed; ignored when missing, corrupt or written for another `key` |
+| `/data/krakenmount/network.json` | saved network storages (0600; passwords and the FLINK pairing secrets in it, never returned by the API), see Network storages and NTFS |
+| `/data/krakenmount/connect/node.key` | this console's FLINK identity for Dump Forge pairing (32 random bytes, 0600, made on first use) |
 | `/data/krakenmount/installing/<TID>` | empty marker of a base install handed to the console installer and not reported done yet (Installed games) |
 
 ## Drives and scan roots (`src/storage.rs`)
 Drives: `/data` (label "Internal") always, plus each of `/mnt/usb0..7` ("USB n+1") and
-`/mnt/ext0..1` ("Extended n") that is a mount point (statfs `f_mntonname == path`).
+`/mnt/ext0..1` ("Extended n") that is a mount point (statfs `f_mntonname == path`). The Storage screen groups them in
+three tabs: Console (`/data`, `/mnt/ext1`), USB (`/mnt/usbN`, `/mnt/ext0` and NTFS volumes) and Network (saved storages);
+see "Network storages and NTFS".
 Default scan roots: SMP `SM_DEFAULT_SCAN_PATHS_INITIALIZER` order, only for drives present
 (`/data/homebrew`, `/data/etaHEN/games`, ext `homebrew`/`etaHEN/games`, usb `homebrew`, usb `etaHEN/games`,
 usb roots, ext roots). `scanpath=` lines in config replace them.
@@ -219,7 +223,7 @@ A flat TOML subset: `key = value` with strings, `true`/`false`, integers and arr
 | `install_delete_source` | false | delete the source `.pkg` once the console reports its install done (the checks of `/api/delete`'s source delete: inside a scan root, no symlink, a `.pkg`); the Install screen's checkbox and a Settings switch |
 | `add_emulators` | true | add the bundled DLC (dlc_emu) and PlayGo (pgo_stub) emulators to a game's fakelib when it needs them and ships none (a change only refreshes `fakelib/`) |
 | `playgo_off` | [] | array of title ids (`playgo_off = ["PPSA01556"]`) that get no bundled PlayGo stub: pgo_stub is neither added nor upgraded, a `libScePlayGo.sprx` the game or backport ships stays as shipped; the dlc_emu set is unaffected. Per game from the UI (`POST /api/playgo/<TID>`); a change only refreshes `fakelib/` |
-| `overlay_off` | [] | array of title ids whose cache gets an empty `fakelib/`, so launch mounts no overlay: not the game's or backport's fakelib, not ampr-emu-ng, not the emulators; like any empty `fakelib/`, the launch watcher then mounts nothing in its sandbox but the read-only fonts (no `/data`, USB or writable `/app0`): the title runs as registered; an installed title's backport redirects into `/app0` still apply (see Launch). Folder and installed games only: a Kraken-mounted pkg needs ampr-emu-ng's pkg mode, so the web refuses it for a pkg (409) and a pkg source of a listed title keeps its fakelib. Set only by launchers (`/api/v1/games/fakelib`, e.g. Playden for its titles): the game sheet has no switch; a change only refreshes `fakelib/` |
+| `overlay_off` | [] | array of title ids whose cache gets an empty `fakelib/`, so launch mounts no overlay: not the game's or backport's fakelib, not ampr-emu-ng, not the emulators; the launch watcher then mounts nothing in its sandbox but the read-only fonts (no `/data`, USB or writable `/app0`; any other empty `fakelib/` gets them, see Launch): the title runs as registered; an installed title's backport redirects into `/app0` still apply (see Launch). Folder and installed games only: a Kraken-mounted pkg needs ampr-emu-ng's pkg mode, so the web refuses it for a pkg (409) and a pkg source of a listed title keeps its fakelib. Set only by launchers (`/api/v1/games/fakelib`, e.g. Playden for its titles): the game sheet has no switch; a change only refreshes `fakelib/` |
 | `ampr_off` | [] | array of title ids of plain folder games that get no ampr-emu-ng even with `inject_ampr` (a game that dies right after the ampr-emu-ng notice); unlike `overlay_off`, the game's own `fakelib/` and the emulators stay. zstd and LZ4 folders (their packs need ampr-emu-ng) and pkg games always get it, listed or not (`Settings::ng_folder`). Per game from the game sheet's ampr-emu-ng switch (`POST /api/ng/<TID>`); a change only refreshes `fakelib/` |
 | `ampr_auto_update` | true | once per start, download a newer ampr-emu-ng release from GitHub (a hand-placed `libSceAmpr.sprx` is kept) |
 | `backports` | true | apply `<scan root>/backports/<TID>*` |
@@ -237,12 +241,12 @@ A flat TOML subset: `key = value` with strings, `true`/`false`, integers and arr
 | `ui_scheme` | "abyss" | web UI color scheme: `abyss`, `ember`, `moss`, `cobalt`, `dusk`, `rose`, `sand`, `volt` or `mono` (the last six ported from ps5-dump-forge); Settings shows each as a dot of its accent |
 | `ui_sidebar_collapsed` | false | the web UI sidebar shows icons only |
 | `ui_lang` | "" | web UI language: `""` = the browser's, or `en`, `ru`, `zh`, `de`, `es`, `fr`, `ja`, `pt`, `it`, `ko`, `ar` |
-| `fan_on` | false | Kraken Mount sets the fan target temperature (`/dev/icc_fan` byte 5; the console's controller stays on). Off: no fan thread |
+| `fan_on` | false | Kraken Mount MOD sets the fan target temperature (`/dev/icc_fan` byte 5; the console's controller stays on). Off: no fan thread |
 | `fan_target` | 75 (Quiet) | fan target in °C: 50..80 (lower = cooler, louder), or 91 = the console's default |
 | `fan_scope` | "games" | `games`: only while a game runs (a title in `running`); `always`: also in the menu |
 | `fan_reapply` | true | write the target again every 15 s when the read-back differs (firmware resets it on app launch/resume) |
 | `fan_restore_exit` | true | scope `games`: write the stock value back when the game exits |
-| `fan_restore_stop` | true | write the stock value back when Kraken Mount stops (`/api/quit`) |
+| `fan_restore_stop` | true | write the stock value back when Kraken Mount MOD stops (`/api/quit`) |
 | `fan_per_game` | false | use `fan_games` |
 | `fan_games` | [] | `"PPSA01325=75"`: title id `=` target (as `fan_target`); bad items logged, skipped; a later item for a title replaces the earlier |
 | `image_sector` | [] | SMP's per-image LVD sector override: `"Game.exfat:4096"`, image file name (no `/`, any case) `:` a power of two 512..1048576 (last `:` splits); bad items logged, skipped; a later item for a name replaces the earlier. Read at the image's next mount (see Images); no UI |
@@ -256,8 +260,8 @@ until the manifest changes). Toasts follow the console language, not `ui_lang`.
 ## Cache (`src/cache.rs`)
 `/data/krakenmount/caches/<TID>/`, stamp file `.done` written last.
 - Folder: `fakelib/` only. `/app0` is the game folder itself.
-- PS4 title (`scan::ps4`): `fakelib/` stays empty (`overlay_off`; no emulators, no `repair_modules`, no ampr files). Stamp `.done` as for a folder, so the title is in `titles` and the launch watcher marks it running. Console-tested with one PS4 folder (FW 13.60).
-- Installed: `fakelib/` only, composed as for a folder (backport `fakelib2/`/`fakelib/`, then the emulators with
+- PS4 title (`scan::ps4`): `fakelib/` stays empty (`overlay_off`; no emulators, no `repair_modules`, no ampr files). Stamp `.done` as for a folder, so the title is in `titles` and the launch watcher marks it running.
+- Installed: `fakelib/` only, composed as for a folder (backport `fakelib2/`/`fakelib/`, never the install's own libs, then the emulators with
   `add_emulators`/`playgo_off`, then the ampr files when `ampr_installed` for the title); `overlay_off` works per title. Stamp
   `"kind": "installed"`, `source` = `/user/app/<TID>` or `/mnt/extN/user/app/<TID>`, `size` = the source's size.
   Inputs: the install's `app.pkg` (an ext copy without one: its dir) plus the backport lib dir. `app0` =
@@ -272,8 +276,8 @@ until the manifest changes). Toasts follow the console language, not `ui_lang`.
   from the last recorded value: with a backport, `emus` also records `app0_dlc_ini` (the system mount's
   `dlc_emu.ini` alone), which falls back while the backport's stays live; without one, `emus.dlc_ini` falls back.
   This is the same fallback as the freshness state; both only while `emus.backport` (an
-  installed title's backport path, absent without one) is unchanged, so a removed or swapped backport's results go. `fix_access` touches only the cache dir,
-  never the install. A
+  installed title's backport path, absent without one) is unchanged, so a removed or swapped backport's results go. `fix_access` touches only the cache dir and
+  the backport, never the install. A
   former pkg/folder cache of the title goes Stale (kind changed) and the rebuild removes its `.built` files (the
   installed copy is `/app0` now). The stamp's `backport` is also read at launch (`cache::stamp_backport`): its
   loose files are redirected into `/app0` by NSFS (see Launch), not copied; only its lib dir is a cache input.
@@ -305,11 +309,14 @@ until the manifest changes). Toasts follow the console language, not `ui_lang`.
   memo and the unmounted `emus` fallback, then rewrites it. Only Purge or an older cache without `.built` removes it.
   Only Purge deletes the game's files. Files read whole are capped (param.json 1 MiB, pkg or source images
   32 MiB): a corrupt size is an error, never an allocation that aborts the payload.
-- `fakelib/` composition: base = backport `fakelib/` (all files) if present, else the game's
-  `fakelib/` (all files but `libSceSaveData.native.sprx`, which breaks saves; the old `game_fakelib`
-  setting is gone and ignored in `config.toml`); `libkernel.sprx` always dropped. A backport's lib dir
-  keeps `libSceSaveData.native.sprx` (a backport is deliberate). `fakelib2/` (SMP) wins
-  over `fakelib/` and is used as-is (it keeps `libSceSaveData.native.sprx` too); it is never indexed or copied as game files. All files 0777.
+- `fakelib/` composition (base): a backport `fakelib2/` alone; else the backport `fakelib/` over the game's own
+  `fakelib/` (folder: from the folder; pkg: from inside the pkg; never the game's `fakelib2/`; installed: the backport
+  only), a backport file replacing a game file of the same name in any letter case; without a backport lib dir, the
+  game's `fakelib2/`, else its `fakelib/` (installed: nothing). The game's `fakelib/` gives all files but
+  `libSceSaveData.native.sprx`, which breaks saves (the old `game_fakelib` setting is gone and ignored in
+  `config.toml`); `libkernel.sprx` always dropped. A backport's lib dir keeps `libSceSaveData.native.sprx` (a backport
+  is deliberate). `fakelib2/` (SMP) is used as-is (the game's keeps `libSceSaveData.native.sprx` too); neither lib dir
+  is indexed or copied as game files. All files 0777.
   Then, with `add_emulators`, each bundled emulator the game needs is added when `fakelib/` has no file of
   that name (case-insensitive). A file of that name that is a known older release (dlc_emu 0.1a or 0.2, pgo_stub 0.4
   or 0.5, matched by size and crc32, both builds of each) is replaced by the bundled one, whether or not the game
@@ -337,19 +344,21 @@ until the manifest changes). Toasts follow the console language, not `ui_lang`.
   import search: `eboot.bin` is read again only when its (size, mtime) differs (a read error is not memoized), and
   `check` never compares it. An older `.ampr` without `emus` differs, so every cache refreshes `fakelib/` once; that
   one-time refresh also drops a `libSceSaveData.native.sprx` an older build copied (no separate check for such files).
-  `"overlay_off": true` is in `.ampr` only for a title in `overlay_off` (an older `.ampr` stays fresh).
-  When "ampr", "emus" or "overlay_off" differ (the ampr dir, `inject_ampr`, the emulator inputs or `overlay_off` changed) or `.done` still has a
+  `"overlay_off": true` is in `.ampr` only for a title in `overlay_off`, and `"base": true` only when the game's
+  `fakelib/` is merged under the backport's (`merges_game_lib`: a folder with a `fakelib/`, or any pkg, which is not
+  opened for this); every other title's older `.ampr` stays fresh.
+  When "ampr", "emus", "overlay_off" or "base" differ (the ampr dir, `inject_ampr`, the emulator inputs, `overlay_off` or the merge changed) or `.done` still has a
   `game_fakelib` other than `full` (a cache built before the setting was removed), `check` says `Fakelib` and only `fakelib/` is
   recomposed (`refresh_fakelib`, which then rewrites `.done` with its own mtime), no extraction or re-registration. `fakelib/` is not in the AMPR index.
 - A folder game's cache is only `fakelib/`, `.ampr`, `.built`, `.done`: nothing of the game is copied.
 - Fresh when `.done` exists, its JSON stamp equals the expected one
   (`{"v":3,"kind","source","size","backport","fakelib"}`; extra keys of an older stamp are ignored), and every input's
   mtime is older than `.done`'s mtime. Inputs: FPKG = the .pkg, backport dir (recursive);
-  folder = `eboot.bin`, `sce_sys/param.json`, its lib dir and files (not the folder itself: the game
-  writes there). Otherwise rebuilt. A pkg's `.done` also carries `pkg_id` (FNV-1a 64 of the size,
+  folder = `eboot.bin`, `sce_sys/param.json`, its lib dir and files, plus the game's `fakelib/` when it is
+  merged under a backport's (not the folder itself: the game writes there). Otherwise rebuilt. A pkg's `.done` also carries `pkg_id` (FNV-1a 64 of the size,
   the first 64 KiB, the 4 KiB CNT header and the last 64 KiB), a folder's `folder_id` (FNV-1a 64 of
   each input file's path relative to the folder and size, plus the bytes of every input but
-  `eboot.bin`: `param.json` and the lib dir's files); neither is
+  `eboot.bin`: `param.json` and the lib dirs' files); neither is
   compared by the freshness check.
 - `"v"` is the cache layout. Another value is Stale (`cache layout v<old> -> v3`), checked before Moved,
   so every older cache rebuilds once, moved or not. v2: the container-only `sce_sys` files and the
@@ -369,7 +378,9 @@ until the manifest changes). Toasts follow the console language, not `ui_lang`.
   that are neither file nor dir: the cache dir recursively (dirs 0777, `/app0` is writable; files
   +0444); pkg = the .pkg +0444 and its folder +0555 (the `/app0/kraken` nullfs: ng falls back to
   LZ4 mode when it cannot open the .pkg); folder = the game folder recursively (dirs +0555, files
-  +0444). chmod failures (exFAT USB, read-only) are counted: one log line per title with the title
+  +0444); a folder or installed title's backport the same way (a pkg's is copied into the cache). In both, `eboot.bin`, `*.prx` and `*.sprx` (any
+  letter case, any depth) get +0555: they are served live and the loader refuses a module without execute bits. A
+  backport inside the game folder is not walked twice, one on an image mount not at all. chmod failures (exFAT USB, read-only) are counted: one log line per title with the title
   id, modes fixed, failures and the first failed path and error (none when nothing changed).
 - Module name case (`repair_module_case`, SMP `repair_module_case_for_source`; once per run per folder, from
   `cache::check` before the build): in a folder game (not an image) and a backport on a writable UFS/BFS under `/data`
@@ -399,7 +410,9 @@ when the read-back differs; it writes the stock value back and ends when `fan_on
 retried every 3 s for a minute, then left to `restore_on_stop`); `POST /api/settings` and each scan pass's config reload
 call `fan::sync` again). Then the launch watcher thread (started
 again after a `kevent` failure, 2 s or up to 60 s while it keeps failing at once; it adopts every sandbox
-with our layers or sandbox mounts, or a running title of ours, and republishes `running`. A game launched in
+with our layers or sandbox mounts, or a running title of ours, and republishes `running`. A writable `/app0` it takes only
+over a read-only one, where `mount_app0` puts its own: one that is writable without us is the system's (seen for homebrew folders, whoever
+launched them) and stays mounted at exit. A game launched in
 that gap is adopted without an overlay). Then `start::fast_start` (see Fast start below). Loop every `scan_interval_seconds` or on
 wake: reload config, scan (sources in `exclude` skipped, see Settings; a source excluded while the pass runs is skipped before its build/register), then for each game: freshness check, build if stale or forced,
 register (once per run, and after every rebuild), status `ready`. Once per run per title, `cache::fix_access` opens up the cache and the
@@ -431,7 +444,7 @@ the cache's `sce_sys/param.json` and opens the .pkg only for its memoized class 
 size+mtime). A fresh title registered by this run still
 gets `register::mount` every scan (a no-op when app0 is mounted there; redoes it after a USB replug);
 a title that leaves the scan is forgotten, so it goes through the full path when it is back. So is a title
-uninstalled outside Kraken Mount (another tool's `sceAppInstUtilAppUnInstall`, the home screen's Delete): each pass
+uninstalled outside Kraken Mount MOD (another tool's `sceAppInstUtilAppUnInstall`, the home screen's Delete): each pass
 checks `register::staged` (two stats: `/user/app/<TID>/sce_sys/param.json` or `param.sfo`, `/user/appmeta/<TID>/param.json` or `param.sfo`) for a
 title in the registered set, logs `<TID>: no longer on the home screen; registering again` when either is gone and
 takes it out of the set. ponytail: an app.db row deleted with both files left is not seen.
@@ -442,7 +455,7 @@ staged for the pass's single `register::install_all` (at most 5 new titles per p
 `RETRY_FAILED` or Rebuild); Stop or rest mode ends that wait without an error (no failure memo, the title stays staged for the pass after wake). A fake install of ours (`ps4fake::owned`) while a folder or image of the title is the
 library source now (not an installed copy): `ps4fake::remove` first, the next pass registers that source; only when the hold link's target reads or is ENOENT/ENOTDIR, any other stat error keeps it. When our fake install is owned and the source is a folder or image, such an unreadable target skips the title for that pass (logged; nothing removed, nothing registered, so the folder never registers into the hold dir). A title registered by Kraken from another source (stamp kind other than `ps4pkg`/`installed`) is removed before the fake install. A changed package while registered: `ps4fake::remove` (a failure is logged and retried next pass, no failure memo or toast), placed again next pass; an unreadable one (`pkg_id` fails) is not a changed one. Auto-remove of a missing source calls `ps4fake::remove` for stamp kind `ps4pkg`.
 Launch: the title is in `titles`, so the watcher tracks its sandbox as running; nothing is mounted in it (as an installed game). The system mounts the PFS at launch (ps4mount's claim: kstuff's fake-PKG support).
-Rest mode releases the mounts of packages on an ejectable drive (see Shutdown) and keeps the others; the scan mounts them again after wake. Home-screen Delete of such a tile is unsupported: use Remove/Hide/Delete in the UI. Rest mode is console-tested on FW 12.00 with one game running from a package on `/mnt/usb0` (killed, released, mounted again after wake, launched again).
+Rest mode releases the mounts of packages on an ejectable drive (see Shutdown) and keeps the others; the scan mounts them again after wake. Home-screen Delete of such a tile is unsupported: use Remove/Hide/Delete in the UI. A game running from a package on `/mnt/usb0` is killed and released at rest, mounted again after wake and launches again.
 A moved game (`Fresh::Moved`, not forced): a folder's `/system_ex/app/<TID>` stack is redone on the
 new folder first (`register::remount`, backport unionfs included, never MNT_FORCE), then
 `cache::relink`; logged with the title id and both paths, toast `i18n::moved`; then the usual
@@ -452,8 +465,9 @@ Fast start (issue #167). Two files under `/data/krakenmount/` make a start cheap
 written through `.tmp` + rename, and a missing, corrupt or foreign one only means the old behaviour (a cold read, an empty Library until the first scan).
 - `scan_memo.json` (`src/memo.rs`): the in-memory read memos also go to disk, one entry per (kind, path), served only for the same
   size and mtime: `probe` (an image's game folder, param bytes as hex, inner image name, zstd/lz4: `image::probe`), `param` (`pkg_param`),
-  `class` (`pkg_class`, null = no class), `ampr` (`own_ampr`). Only good reads are stored (a bad package or image is read again once per
-  start); `ps4fake::eligible` is not stored (a PS4 package is read again once per start). The stored names are in the console's title
+  `class` (`pkg_class`, null = no class), `ampr` (`own_ampr`), `retail` (`scan::pkg_retail`, a patch package's retail flag), `ps4fake` (`ps4fake::eligible`,
+  eligible only: `[<first 0x1000 bytes as hex>, app_ver, title]`; an ineligible verdict may be a read hiccup and is read again).
+  Only good reads are stored (a bad package or image, or an OS error, is read again once per start). The stored names are in the console's title
   language: another language drops the file. Past 4096 entries a save drops those not used this run. A non-UTF-8 path is not stored.
   An image's stored probe is still checked by `image::ensure` (the mounted folder must be a game folder).
 - `last_pass.json`: after each full pass (not one cut short by a game start or a stop) the pass's `games`, `duplicates`, `packages` and the
@@ -462,9 +476,10 @@ written through `.tmp` + rename, and a missing, corrupt or foreign one only mean
   1. publishes it to the UI (`state.games` as `pending`, duplicates as `duplicate`, `state.packages`), minus entries excluded since; the
      first scan's `publish` replaces it as before. The web actions that need `state.work` still wait for the pass.
   2. under `state.work`, for each `ready` game, unless a stop began or a game runs: `register::mount` (the nullfs and backport unionfs
-     only, a no-op when mounted) when `early_ok` holds: a folder or pkg source (not an installed title, an install run through ng or a
-     PS4 fake install; `ps4fake::owned` titles wait too), its origin under a current scan root and not excluded, not being copied
-     (`scan::source_in_flight`: the scan's own check, stability wait and a Files job), no copy of the title installed on the console, `register::is_registered`, the source unchanged (pkg: a file
+     only, a no-op when mounted; a PS4 fake install gets only `ps4fake::mount`, as the pass does for a fresh registered one) when `early_ok` holds: a folder, pkg or PS4 fake-install source (not an installed title or an install run
+     through ng; another source of a `ps4fake::owned` title waits too), its origin under a current scan root and not excluded, not being copied
+     (`scan::source_in_flight`: the scan's own check, stability wait and a Files job), no copy of the title installed on the console, `register::is_registered` (a PS4 fake install: `ps4fake::owned`
+     and `ps4fake::registered`, its hold link `ps4fake::package` names this package, no `/user/patch/<TID>`), the source unchanged (pkg, PS4 package: a file
      of the recorded size; folder: a game folder with the same title id; image: the recorded size, `image::probe` gives the same title id
      and folder, then `image::ensure` attaches it and returns the recorded folder) and `cache::check` is `Fresh`. A title with a sandbox
      in `/mnt/sandbox` (a game already running when the payload starts) is skipped. Anything else waits for the pass. Before its
@@ -535,9 +550,9 @@ cache (a purge cut short keeps its request and finishes in a later pass), and ev
 gated on `paused` (self-update, `/api/quit`, the install queue, web delete/hide/uninstall/eject, `/api/state` `paused`)
 still waits. ponytail: the UI banner says paused while such a pass runs.
 Toasts: `sceNotificationSend` system toast (dump-forge/SMP JSON, icon `/user/data/krakenmount/notify-icon.png`),
-the old `sceKernelSendNotificationRequest` only as fallback. Toast texts (`src/i18n.rs`) follow the console language
+the old `sceKernelSendNotificationRequest` only as fallback. Toast texts (`locales/toasts/<language>.json`, read by `src/i18n.rs`) follow the console language
 (`sceSystemServiceParamGetInt` lang, read per toast; SMP's 31 console languages in 27 texts: en ru zh zh-Hant de es fr ja pt it ko ar nl fi sv da no pl tr cs hu el ro th vi id uk; en-GB/es-419/fr-CA/pt-PT use en/es/fr/pt), English when it
-cannot be read; "Kraken Mount", title names and paths stay as they are. A failed game is retried
+cannot be read; "Kraken Mount MOD", title names and paths stay as they are. A failed game is retried
 when its inputs change (`inputs_key`: stamp, input mtimes, its `playgo_off`, `overlay_off` and `ampr_off` membership, its `ng_installed`), after `RETRY_FAILED` (10 min, so a busy app.db or a USB hiccup heals; inside it the same inputs are skipped) or when a rebuild is forced. A failure while `shutdown::stopping()` (Stop, rest mode) leaves no failed entry, and a moved game's relink refused then is not rebuilt: the pass after wake retries. The failed toast (and a batch's `<n> games failed`) comes only on the first failure of an inputs_key (or of a forced rebuild); a timer retry failing again only logs. A title that left the library loses its failed entry. Duplicate title ids
 (`scan::rank`, lower wins): installed 0, FPKG 1, zstd folder 2, LZ4 folder 3, plain folder 4; a source wins only
 with a lower rank than the holder and when not nested; equal rank: the first scan root. Installed games claim first
@@ -587,7 +602,7 @@ for it even with no game staged (not while a game runs), and `tile.ok` gets its 
 `tile.ok` lacks its param.json hash, a tile file changed, or app.db's `tbl_contentinfo` has no `KRKN00001`
 row (`SELECT COUNT(*)`; an unreadable app.db trusts `tile.ok`).
 PS4 title (SMP 03d93f8): the appmeta files for a `CUSA` id are written as SMP does; `register::staged` and
-`register::is_ours` accept `sce_sys/param.sfo` where a PS5 title has `param.json`. No `snd0info` row is written for it. Console-tested with one PS4 folder (FW 13.60).
+`register::is_ours` accept `sce_sys/param.sfo` where a PS5 title has `param.json`. No `snd0info` row is written for it.
 A PS4 fake install registers through the same `install_all` and writes no app.db row itself;
 below FW 6.00 (`register::install_all_unsafe`, `kernel_get_fw_version` read once and logged as `register: firmware
 <x.yy> (<raw>)`) there is no InstallAll at all (`install_all` refuses): on 4.50 and 5.50 it made the system flag
@@ -607,7 +622,7 @@ overwritten (SMP), but get +0444 when a read bit is missing.
 Title stacks at `/system_ex/app/<TID>` (SMP `inspect_title_stack`, `unmount_controlled_mount_stack`):
 - Only a `nullfs` or `unionfs` top whose source is not under `.../user/app/` is ever unmounted (`unmount_title`,
   the reset in `mount_title_nullfs`); any other top is left with the whole stack, logged `<TID>: <dst> top is a
-  <fstype> of <from>, not Kraken Mount's; stack left alone`, and the call fails. A top statfs cannot read (dead
+  <fstype> of <from>, not Kraken Mount MOD's; stack left alone`, and the call fails. A top statfs cannot read (dead
   USB source) is looked up in the mount table (getfsstat, mount order). Never MNT_FORCE; EBUSY = a running game.
 - A live backport unionfs is kept on a repair pass only when the layer under it is a nullfs of the game folder,
   the folder has its eboot, and the folder's filesystem was mounted before that nullfs (a replugged USB drive is
@@ -626,7 +641,7 @@ Title stacks at `/system_ex/app/<TID>` (SMP `inspect_title_stack`, `unmount_cont
   AppInstUtil: `register` releases it before the install call). Never held across a sleep or a pass.
   The source checks and the mkdir (`prepare_nullfs`: is_dir, eboot, same inode) and the backport-active check
   run before it, so slow USB I/O is not done under it. Under it, after `shutdown::stopping()`, nothing is
-  mounted (Err `<TID>: Kraken Mount is stopping; not mounted`).
+  mounted (Err `<TID>: Kraken Mount MOD is stopping; not mounted`).
 - `unmount_title` is Ok once the top left is the system's layer (source under `.../user/app/`, an installed title
   run through ng with our cache nullfs taken off it) or nothing; Err only at a foreign non-system top.
 Title sound (`set_snd0info`, `sync_snd0info_if_changed`, SMP `update_snd0info`): for the titles with a
@@ -654,7 +669,7 @@ mount of the ampr dir. Also nullfs of `/data` at `<sandbox>/data`, plus a nullfs
 game), as SMP does, so a homebrew can write its own files on its drive (#171); `/data` stays read-write. Every title
 gets a read-only nullfs of `/preinst/common/font` at `<sandbox>/preinst/common/font` when it exists (the console's fonts
 for homebrew text, also a PPSA-id homebrew such as PPSA99008; SMP `mount_sandbox_fonts`; `Session::mount_fonts`), with or without an overlay: with an empty
-`fakelib/` the watcher still waits for `<x>/common/lib` and mounts only the fonts. No setting. Then, once the system's
+`fakelib/` the watcher still waits for `<x>/common/lib`, then mounts only the fonts for an `overlay_off` title and everything else here as for an overlay session otherwise. No setting. Then, once the system's
 `<sandbox>/app0` is mounted: when it is read-only, a read-write nullfs of `/system_ex/app/<TID>` (the
 registered stack, backport unionfs included) over it; for a pkg game, a nullfs of the pkg's folder
 (from the `.done` stamp's "source") at `<sandbox>/app0/kraken`; ng opens the .pkg named in `/app0/kraken.image`.
@@ -691,6 +706,12 @@ plus an exit-spawned helper ELF); an exit only removes its pid (and any tracked 
 exit cleanup starts when the last one is gone. All removed then, newest first: the nullfs mounts at once (left
 in the sandbox they hang ShellCore's teardown and the console powers off), the overlay once ShellCore takes it
 down with common/lib (checked every 250 ms), at most 3 s later (`EXIT_GRACE_MS`), or when the sandbox dir goes.
+ShellCore unmounts common/lib once, which takes the overlay and leaves its own nullfs of `/system/common/lib`
+below it, and with it the sandbox dir, until the console restarts; SMP and other tools read that dir as a running
+game. So once a session where our overlay was mounted (or adopted) has ended, its sandbox is looked at every 2 s (`poll_rests`,
+`REST_WAIT_MS`): when that nullfs is its last mount in two looks in a row and no process of the title is alive, it
+is unmounted, never forced, and the empty dirs are removed. While the title runs again this waits and the two-look count starts over; after 5 tries
+the sandbox is kept and logged. Other mounts left there (ShellCore still tears down) are never touched.
 An exec of the same title in the same sandbox meanwhile (an exit-spawned ELF; a new overlay would fail with
 EBUSY) cancels that and mounts the nullfs mounts again (~10 ms after the exec: the forked child gets its title
 id only at the exec, so they cannot go back earlier). When the exec fallback cannot mount the overlay, they are
@@ -714,7 +735,7 @@ An adopted sandbox with no game process but with our `/data`, USB, font or `/app
 while the watcher was down) gets the exit cleanup after the exit grace (3 s; a game still starting that shows its title
 id in that time is attached instead): those mounts hang the teardown, so the dir would never go. A sandbox with only
 our overlay and no pid still waits for its dir to go.
-The sandbox dirs a nullfs mount needed and Kraken Mount created (`<sandbox>/data`, `mnt`, `mnt/usbN`, `preinst/common/font`
+The sandbox dirs a nullfs mount needed and Kraken Mount MOD created (`<sandbox>/data`, `mnt`, `mnt/usbN`, `preinst/common/font`
 and its parents, `app0/kraken`) are recorded per session and removed with a plain rmdir (only when empty, deepest first,
 a parent only once none of our mounts is under it) right after their mount is unmounted, or at once when the mount
 fails (SMP `created_mount_path`). A dir that stays is logged and forgotten; an adopted session knows none.
@@ -725,12 +746,14 @@ means kstuff works: when `sys::kstuff_loaded` says no at that moment, logged onc
 answer but <TID> started: this kstuff build does not answer KEKCALL_CHECK (rax=.., carry=..)`, and the probe is
 not trusted for the rest of the run. When the sandbox goes, or 11 s (`PENDING_TIMEOUT_MS`) pass after it was seen,
 without an exec and the probe does not answer: logged with the raw probe values and toasted (`notify`, read from
-the settings file) `Kraken Mount: <TID> did not start: kstuff is not running` (`i18n::kstuff_missing`); only
+the settings file) `Kraken Mount MOD: <TID> did not start: kstuff is not running` (`i18n::kstuff_missing`); only
 logged when the probe was found wrong earlier in the run. Adopted sessions get no check.
-PS4 session (`scan::ps4`): no fakelib overlay, no backport/NSFS redirects, no `mount_fonts`, no kstuff "not running" toast; the data/USB nullfs mounts and the writable `/app0` stay for a PS4 folder game; a fake-installed one (`.done` kind `ps4pkg`) gets nothing mounted in its sandbox (`mount_data` returns first), the session only tracks the process. It still counts as running (`.done` stamp). Console-tested with one PS4 folder and one fake install (FW 13.60).
+PS4 session (`scan::ps4`): no fakelib overlay, no backport/NSFS redirects, no `mount_fonts`, no kstuff "not running" toast; a PS4 folder game gets nothing mounted in its sandbox either (its `fakelib/` is empty by `overlay_off`); a fake-installed one (`.done` kind `ps4pkg`) gets nothing mounted in its sandbox (`mount_data` returns first), the session only tracks the process. It still counts as running (`.done` stamp).
 When a session's cleanup ends, `register::spawn_snd0info(<TID>, 0)` (own thread).
-No overlay when neither layer applies, and with an empty `fakelib/` (an `overlay_off` title) no sandbox mount at all
-but the fonts (an installed title still gets its backport redirects).
+No overlay when neither layer applies. An empty `fakelib/` keeps the session: for an `overlay_off` title (`.ampr` has
+`"overlay_off": true`, `cache::overlay_off_state`; every PS4 title, which gets not even the fonts) only the fonts are mounted, else `mount_data` runs as for a
+title whose overlay mounted (`/data`, drive aliases, fonts, and for a non-installed title the writable `/app0` and
+`/app0/kraken`), on the fast path, the exec pass and an adopted session alike (an installed title still gets its backport redirects).
 A title whose `.done` kind is `installed` (`cache::stamp_kind`) gets the fakelib overlay, the `/data`, USB and
 font nullfs mounts and the backport redirects below only: no writable `/app0` (there is no `/system_ex/app/<TID>`
 of ours), no `/app0/kraken`; `/app0` stays the system's mount, with the backport's loose files redirected into it.
@@ -780,7 +803,7 @@ once the namespace is gone (SMP `prepare_session_locked` reclaims such slots).
 A failed mount-table read is never taken as a gone namespace (EIO, kept).
 
 ## Installed games (`src/installed.rs`)
-PS4 titles (`CUSA`): name and version fall back to `/user/appmeta/<TID>/param.sfo`, then `/system_data/priv/appmeta/<TID>/param.sfo`, when `param.json` is missing. Checked only with one PS4 game on FW 13.60.
+PS4 titles (`CUSA`): name and version fall back to `/user/appmeta/<TID>/param.sfo`, then `/system_data/priv/appmeta/<TID>/param.sfo`, when `param.json` is missing.
 Last, the clear `param.sfo` entry of the install's own `app.pkg` (`scan::cnt_file`; its `TITLE_ID` must be the title id):
 32 PS4 games installed on extended storage (FW 13.60, issue #160) had none of the appmeta files above. `GET /icon` and
 `GET /pic` read their images from that `app.pkg` the same way.
@@ -802,7 +825,7 @@ ponytail).
 Retail badge (`retail_header`): the first 8 bytes of `app.pkg` (ext copy: `<dir>/app.pkg` if present, else not
 retail) start with `\x7FFIH` and byte 5 (the signed byte) is not 0x00; debug FPKGs carry 0x00. Unreadable or
 another magic: not retail.
-Installed titles are never deleted or hidden by Kraken Mount, and uninstalled only through `/api/uninstall`
+Installed titles are never deleted or hidden by Kraken Mount MOD, and uninstalled only through `/api/uninstall`
 (the console's own uninstall): `/api/delete`, `/api/hide` and `games/uninstall` answer 409 for them; Launch and the backport delete stay allowed.
 
 ## Install (`src/install.rs`, `ps5/installer.c`)
@@ -858,8 +881,8 @@ a marker whose console copy exists (`installed::copy_in`) counts as a reinstall 
 snapshot is taken, an unchanged terminal record is not read as done, and a failure or cancel does not call
 `sceAppInstUtilCancelInstall`. "Fresh" (marker, Busy, prepare_base) stays "kind game and not `is_installed`". `/api/quit` and `/api/self_update` refuse (409) while an install runs or is queued
 (`install::active`). ponytail: a marker left by a crash mid-install is never cleared on its own (Reinstall clears it).
-PS4 title: a PS4 base `.pkg` is listed in `packages` as `PkgKind::Base` (an `installable` row of kind `game`, kept once the installed version is not older). The UI shows it as a Library card, not on the Install screen: `/api/state` adds one game entry per such package (web.rs `ps4_pkg_card`: `kind: "pkg"`, `status: "package"`, `install_only: true`, `ps4: true`) until the title is installed at its version; its sheet has only Install. A package that is a `Kind::Ps4Pkg` game gets no such card (it is a normal game card, kind `ps4pkg`); its sheet's Install button queues a real install of the same `.pkg` (`post_install` finds the game by path). A base install of a fake-installed title (`ps4fake::registered` or its hold dir exists): in `prepare_base`, right after the marker is written, `ps4fake::remove` (unmount, uninstall, hold dir; the installer would write through our nullfs); a failure fails the job with its text (marker removed when this run wrote it); the running job (`install::busy_tid`) keeps the scan from fake-installing it again, and afterwards `Installed` (rank 0) wins. A PS4 patch `.pkg` of a title that is only fake-installed is refused with "install the game first" (`admit`: `is_installed` is false for it). `/icon/` and `/pic/` read the art from the package's clear CNT entries (`scan::cnt_file`). A PS4 patch needs the base installed, as a PS5 one
-(on a registered-only title the installer's merge step fails with 0x80020002, seen on a console). DLC as for any title. Install, patch and DLC were console-tested with one game (FW 13.60).
+PS4 title: a PS4 base `.pkg` is listed in `packages` as `PkgKind::Base` (an `installable` row of kind `game`, kept once the installed version is not older). The UI shows it as a Library card, not on the Install screen: `/api/state` adds one game entry per such package (web.rs `ps4_pkg_card`: `kind: "pkg"`, `status: "package"`, `install_only: true`, `ps4: true`) until the title is installed at its version; its sheet has only Install. A package that is a `Kind::Ps4Pkg` game gets no such card (it is a normal game card, kind `ps4pkg`); its sheet's Install button queues a real install of the same `.pkg` (`post_install` finds the game by path). A base install of a fake-installed title (`ps4fake::registered` or its hold dir exists): in `prepare_base`, right after the marker is written, `ps4fake::remove` (unmount, uninstall, hold dir; the installer would write through our nullfs); a failure fails the job with its text (marker removed when this run wrote it); the running job (`install::busy_tid`) keeps the scan from fake-installing it again, and afterwards `Installed` (rank 0) wins. A PS4 patch `.pkg` of a title that is only fake-installed is refused with "install the game first" (`admit`: `is_installed` is false for it). `/icon/` and `/pic/` read the art from the package's clear CNT entries (`scan::cnt_file`). An official (retail) patch (`Package.retail`, `pkg_retail` in `GET /api/install`; `scan::read_retail`: PS5 a non-zero signed byte at header offset 5, PS4 an outer PFS superblock signature that does not hold for the all-zero passcode, as ps5upload-fpkg `ps4_pkg.rs`; a package without an image or without a PFS superblock (magic at offset 8) is not flagged, DLC never) gets a warning on its Install row unless the installed copy is retail: the console installer refuses it over a fake-signed base (0x80F00633). The install stays allowed. A PS4 patch needs the base installed, as a PS5 one
+(on a registered-only title the installer's merge step fails with 0x80020002). DLC as for any title. A PS4 base, update or patch `.pkg` (not DLC) whose header or `param.sfo` fails the fake install's checks (`ps4fake::install_refusal`, `sfo_check`) is refused by `install::enqueue` (400) with the reason, since such a param.sfo can power the console off, and checked again when its job starts (`install::run`; the file may have changed in the queue). The check goes by the `\x7FCNT` header, not the title id, so a non-CUSA PS4 package gets it too. A package that cannot be read is refused too. `sfo_check` reads every param.sfo entry; a count the file cannot hold fails it.
 Installing a debug FPKG needs kstuff, fpkg-enable and ppr-patch on the console; the installer's error codes are
 shown with dump-forge's hint texts.
 
@@ -881,7 +904,8 @@ reboot. Not in the game's cache: for a pkg the cache is /app0, so the game would
 Browse, make a folder, and copy / move / unpack / delete as one job at a time (`JOB`; a second start is 409, as is a
 start in rest mode; mkdir and rename stay out of the running job's paths).
 Changes only on `/data`, `/mnt/usbN` and `/mnt/extN` (listing too), and only while a drive is mounted there (an
-unplugged `/mnt/usbN` is a folder on the system disk); one entry at a time, no include/exclude here.
+unplugged `/mnt/usbN` is a folder on the system disk); one entry at a time, no include/exclude here. NTFS volumes and
+network storages (`ntfs://`, `net://`) are served too: see "Network storages and NTFS" for their rules.
 A target that exists is refused (`already exists; nothing is replaced`) unless the job asks `replace`.
 
 - Refused for every change (`rule`, `check`, `target`): a path that is not plain absolute (`..`), outside those
@@ -889,7 +913,7 @@ A target that exists is refused (`already exists; nothing is replaced`) unless t
   the root of a volume (its device differs from
   its parent's), a folder with another volume mounted inside (`mount_inside`, as `remove_dir_all` would empty
   it), an image or folder holding an image ShadowMount+ has mounted (`/mnt/shadowmnt`, fails closed).
-- Delete and move also refuse what Kraken Mount holds (`web::files_guard`, at, inside or above): every library
+- Delete and move also refuse what Kraken Mount MOD holds (`web::files_guard`, at, inside or above): every library
   game's source and mounted folder (the game sheet's Delete does the unregister), image mounts and their image
   files, a queued or running install's `.pkg`, the caches (`/data/krakenmount/caches`), the `installing` markers and
   the saved copy `kraken-mount.elf` and its `bundle/` dir; each also as resolved (links above it). Writing (copy, unpack, mkdir, move target)
@@ -908,7 +932,7 @@ A target that exists is refused (`already exists; nothing is replaced`) unless t
   a clashing folder merged recursively); any other clash (a link, a special file, a file vs a folder, the source
   itself, a folder holding the source) refuses before anything changes. Each replaced file is refused as a delete
   (`check` with change); each folder merged into must be on the target's drive and pass `rule`. A copy writes a
-  replaced file beside it (`.kraken-copy-<pid>`, removed on failure) and renames it over; a new entry is never put
+  replaced file beside it (`.kraken-copy-<pid>-<n>`, removed on failure) and renames it over; a new entry is never put
   over one that appeared since the plan; a failed merge keeps what it already moved or copied.
 - Listing: `free`/`total` of the folder's drive (statfs); `mounted` per entry: at a `files_guard` path, or a file
   (not a link) whose ShadowMount+ stem is mounted (every image when its mounts can't be read).
@@ -922,6 +946,95 @@ A target that exists is refused (`already exists; nothing is replaced`) unless t
   a mount at the start); a stop leaves what is left. Errors name the path (log and job).
 - The job: `{id, op, from, to, state: running|done|error|cancelled, done_bytes, total_bytes, done_files,
   total_files, current, error}`; the last one stays until the next starts. `/api/quit` is 409 while one runs.
+
+## Network storages and NTFS (`src/netfs.rs`, `src/netfs/`)
+
+Two kinds of storage outside the console's mounted file system, served by one set of calls (`netfs::list`, `stat`,
+`open`, `create`, `mkdir`, `rename`, `remove`, `rmdir`, `free_space`) that the Files tab, the install server and the
+package scan use; a local absolute path goes to std::fs through the same calls.
+
+- Paths: `net://<id>/<rel>` (a saved network storage, `id` = `n1`..) and `ntfs://<vol>/<rel>` (an NTFS volume, `vol` = its
+  device name: `da1s1`, `da1p2`, `da1`). One trailing `/` is ignored; an empty, `.` or `..` part, or one holding `\` or
+  NUL, is refused. A name a server lists that is not one plain component is left out of listings shown to the user and
+  of the package scan; a Files job that meets one fails before changing anything (`netfs::list_raw`). Server-side links
+  (SMB reparse points, FTP entries that are neither file nor folder, NFS symlinks and special files) are never listed,
+  so no walk follows one.
+- Saved storages (`store.rs`): `/data/krakenmount/network.json` (0600), a JSON array of at most 9 `{id, name, protocol
+  smb|ftp|nfs|flink, host, port (0 = 445/21/2049/9883), user, pass, packages, flink}`. The password and the FLINK record
+  are never returned by an API or logged. An edit keeps the saved password only when protocol, host and port are unchanged;
+  an edit or a Forget takes `install::hold_drive("net://<id>/")` first and is refused (409) while a Files job uses it.
+  `packages` is an optional folder on the storage whose packages join the Install lists.
+- Auto-connect: `store::start()` (main.rs, after the web server is up) runs thread `netfs` on a 5 s tick; it never blocks
+  start-up. Each tick: `ntfs::rescan()`, then every storage is checked (online and offline alike every 30 s, at once at
+  start, on Refresh and, for that storage only, on its save or pairing) by listing its root over a cached session. A refused login (PermissionDenied) is not
+  retried until the storage is edited or Refresh is pressed, so a NAS never locks the account (web calls fail at once with it too). A re-pair of a saved storage is refused while a job or install uses it, as an edit is. Status (memory only):
+  online, error, checked, free, pkgs. The packages folder is scanned right after a storage first comes online, then every
+  15 min and on Refresh (depth <= 4, <= 5000 entries, `*.pkg` through `scan::package_at`; the limit holds inside a folder too); a scan that finishes after the
+  storage was forgotten or edited is dropped. It pauses while `shutdown::stopping()`. ponytail: storages are checked one
+  after another, a dead one delays the rest by its timeout.
+- Sessions: one cached per storage. A connection-class error (reset, aborted, broken pipe, EOF, timeout, would block, not connected)
+  drops that session (by identity, so a late error of an old one keeps a newer); the next call reconnects. A storage
+  found offline in the last 30 s fails a web request at once instead of waiting on the dead server.
+- SMB (ps5-dump-forge-smb, SMB2 2.0.2/2.1, guest without a user): root = the shares, `<share>/<path>`, rename inside one
+  share. FTP (ps5-dump-forge-ftp, plain FTP, EPSV): reads by REST+RETR on the shared control connection, an upload on its
+  own; no free space. NFS (ps5-dump-forge-nfs, v4.1 then v3): root = the exports as a folder tree (`/srv/nfs` shows as
+  `srv` > `nfs`), or the server's tree when it exports `/`.
+- Dump Forge (`flink.rs`, ps5-dump-forge-flink): Kraken Mount MOD pairs as a FLINK v2 requester only (it dials, never
+  listens; local addresses only). Identity `/data/krakenmount/connect/node.key` (32 random bytes, 0600; key id = Dump
+  Forge's BLAKE3 derivation); Hello name "Kraken Mount MOD", platform "ps5", port 0. `pair(host, port)` (thread `pair`):
+  refused when 9 storages are saved and none is that host:port (the peer would keep a pairing we can't save); the
+  commit/reveal handshake, the six-digit check number shown while the Dump Forge user approves (peer timeout 60 s, ours
+  65 s), one `info` request, then the storage is saved with `{id: peer key id, secret, platform}`. States connecting,
+  waiting, done, denied, failed, cancelled; one pairing at a time, a newer `pair` call is never touched by an older thread.
+  A re-pair needs Kraken Mount MOD forgotten on the Dump Forge first. A session keeps one control connection, pinged every
+  4 s. Files: list `fs_list` (links and special files left out), stat `stat`, open `read_open` + lane `read`s (8 MiB max,
+  BLAKE3-checked) + `read_close`, create = `create` of `.<name>.kraken-part`, lane `write`s (one in flight; a lane idle
+  6 s is joined again), `sync`, `close`, `rename` to the name; dropped unfinished = `remove`; mkdir `mkdir`, rename
+  `move_path` (no replace), remove/rmdir `delete_path` (rmdir only for an empty folder). Requests from the peer are refused.
+  ponytail: a write whose session drops is not resumed (Dump Forge reattaches), the copy fails.
+- NTFS (`ntfs.rs` over NTFS-3G through `ps5/ntfs3g.c`, built from a pinned source with `vendor/ntfs-3g`'s patch; raw disk
+  and partition scan from the vendored PS5-NTFS-BROWSER `bdev`/`part`, `vendor/ntfs-browser`, byte for byte; SHA256SUMS
+  checked by `ps5/build.sh`): every rescan lists `/dev/da<N>*` nodes that back no mounted file system (the mount table's
+  `f_mntfromname`), reads the partition table and NTFS boot sectors and mounts each NTFS partition. A node without NTFS, or
+  a second view of a mounted volume, is not probed again until it disappears; one that can't be opened is retried 5 times.
+  A clean volume is writable by default; a dirty, hibernated or pending-journal one stays read-only with the driver's
+  reason; the USB tab's switch turns writing on (refused with the reason) or off (flushes). The driver creates files (at
+  their exact size), folders, and deletes files and empty folders, and renames or moves files and folders inside one
+  drive (never over an existing name; a replace goes through the same aside-rename as on a network storage). `ntfs_sync` after each finished file. Writing can't be switched off while a Files job
+  uses the drive. Eject = sync and drop the volume (the node stays out until replugged). Shutdown, Stop and rest mode:
+  `shutdown::release` first cancels a Files job on an NTFS drive (waits up to `SLEEP_EXIT_TIMEOUT`, 5 s), then `ntfs::release_all` switches
+  writing off (a late write fails with EROFS), syncs and drops every volume. Rescan does nothing while stopping or asleep
+  (read under its lock) or when the mount table can't be read, so it never opens a device that backs a mounted drive.
+  A file with the Windows reparse-point attribute (WOF-compressed, deduped, a cloud placeholder) is not read: the open
+  fails with "a Windows reparse point (compressed, deduped or a link): not read", so a copy or move never takes its
+  empty plain data. Any write (create, mkdir, rename on either side, remove, rmdir) whose path starts at `$Extend`
+  (any case) is refused as NTFS metadata.
+- Files tab (`files.rs`): `list("")` adds every NTFS volume and every online network storage after the local drives
+  (`kind` net|ntfs plus `protocol`, `online`, `writable`, `dirty`, `reason`). A storage folder lists folders first then
+  by name, capped at `LIST_MAX`; `total` null, `parent` "" at the storage root. mkdir and rename go through netfs and
+  never replace; a storage root, an SMB share, and an NFS export or a folder above one (`netfs::is_root`) are never
+  renamed, moved, deleted or replaced as a whole. The protected set (`web::files_guard`, e.g. a queued install's
+  package) applies to storage paths too. A case-only rename on a storage is refused, and so is a case-only move on a network
+  storage (its server finds the old name at the new); on NTFS a case-only move is let through and renames. A move with
+  replace between two network storages is refused whatever their hosts (a NAS saved by name and by IP is one folder, and
+  the copy's delete would remove what it replaced). A move between two SMB shares (compared case-insensitively) or two
+  NFS exports of one storage is a copy and a delete, not a rename. Jobs with a storage side keep every check
+  of their local side. Delete of a storage tree = list/remove/rmdir bottom-up with a cancel check per entry. Move on one
+  network storage = `netfs::rename` (a merge = per-entry renames); across storages, or between the console and a storage,
+  = copy, cancel check, delete the source. Unpack with a storage side is refused. A copy streams 4 MiB pieces with the
+  same progress and Stop as a local copy, checks free space when known, removes the partial target on failure or Stop
+  (not when the name was taken meanwhile by another file), and creates console files 0777 and fsyncs them. Replacing a
+  file on a network storage (a copy, or a merge on one storage) never leaves the target missing: the new file is written
+  as `.kraken-copy-<pid>-<n>`, the old one is renamed aside to `.kraken-old-<pid>-<n>`, the new one renamed in, then the aside one
+  removed; a failed rename puts the old one back. `files::uses(prefix)` (the running job touches the prefix) guards Forget and
+  NTFS eject.
+- Install (`install.rs`, `scan.rs`): the stamps and the content id read through netfs, local and virtual alike; the Range
+  server reads a local package from its own opened file (fstat against the stamp) and a virtual one through netfs; a virtual package's stamp is its size and mtime. `scan::package_at(path)` classifies any `.pkg` (base, patch,
+  DLC, PS4) through the same readers as the scan (memoized by path, size and mtime). Delete-source-after-install of a
+  network package only for a `.pkg` strictly inside its storage's packages folder; NTFS packages are never deleted.
+  A virtual package that a Files job is still writing is refused (409). ponytail: a virtual stamp has no inode, so a
+  same-size swap within the same second during an install goes unnoticed.
+- `install::hold_drive` holds one drive at a time (USB eject, NTFS eject, Forget, edit): a second hold is refused (409).
 
 ## Shutdown (`src/shutdown.rs`, port of SMP `sm_shellcore_flags.c` + the `main.c` teardown)
 - Trigger: a thread started before the scan loop opens the event flag `SceSystemStateMgrInfo`
@@ -1125,6 +1238,26 @@ pub fn retail_header(head: &[u8]) -> bool;                          // \x7FFIH a
 pub fn retail_of(pkg: &std::path::Path) -> bool;                    // retail_header of its first 8 bytes; false when unreadable
 pub fn parse_installed(json: &[u8]) -> std::io::Result<Option<(String, String)>>; // (name, version); None: not a game
 
+// netfs.rs (see Network storages and NTFS); paths net://<id>/<rel>, ntfs://<vol>/<rel>, or local absolute
+pub struct Entry { pub name: String, pub dir: bool, pub size: u64, pub mtime: i64 }
+pub trait Fs: Send + Sync { list, stat, open, create(rel, size), mkdir, rename, remove, rmdir, free_space, is_root }
+pub fn is_virtual(p: &str) -> bool; pub fn storage_of(p: &str) -> Option<&str>; pub fn is_root(p: &str) -> bool;
+pub fn list(p: &str) -> io::Result<Vec<Entry>>;                    // plain names only; list_raw for job walkers
+pub fn stat / open (-> Reader: read_at, size; PRead) / create (-> Box<dyn WriteSeq>: write, finish) / mkdir / rename / remove / rmdir / free_space
+// netfs/store.rs
+pub fn start(); pub fn refresh(); pub fn status_json() -> Value; pub fn drives() -> Vec<Value>; pub fn packages() -> Vec<scan::Package>;
+pub fn upsert(req: &Value) -> Result<String, (u16, String)>; pub fn forget(id: &str) -> Result<(), (u16, String)>;
+pub fn add_paired(name, host, port, record: Value) -> Result<String, (u16, String)>; pub fn can_pair(host, port) -> bool;
+pub fn session(id: &str) -> io::Result<Arc<dyn Fs>>; pub fn drop_session(id: &str); pub fn drop_dead(id, fs: &Arc<dyn Fs>);
+// netfs/flink.rs
+pub fn connect(s: &Storage) -> io::Result<Arc<dyn Fs>>; pub fn pair(host, port) -> Result<(), (u16, String)>; pub fn cancel_pair(); pub fn pairing_json() -> Value;
+// netfs/ntfs.rs
+pub fn rescan(); pub fn volumes() -> Vec<Volume>; pub fn get(id) -> io::Result<Arc<dyn Fs>>; pub fn set_writable(id, on) -> Result<(), String>;
+pub fn eject(id) -> Result<(), String>; pub fn release_all();
+// files.rs, scan.rs additions
+pub fn files::uses(prefix: &str) -> bool;                          // the running job's from or to is at or under prefix
+pub fn scan::package_at(path: &str) -> Option<scan::Package>;      // any .pkg, local or virtual
+
 // install.rs (see Install)
 pub struct AppInst(());  impl AppInst { pub fn lock() -> AppInst; } // the payload's sceAppInstUtil lock (RAII); not reentrant
 pub fn ejecting(path: &std::path::Path) -> bool;                    // path is under the drive an eject is releasing (files:: refuses it, 409)
@@ -1174,10 +1307,11 @@ pub fn sleeping() -> bool;                       // rest mode, to the end of the
 pub fn spawn(state: Arc<State>);                 // the SceSystemStateMgrInfo watch thread
 pub fn release_all(state: &State);               // title stacks, then images; also /api/quit body "shutdown"
 
-// ps4fake.rs (PS4 fake install, port of ps4mount main.c place_files/hold_*/mount_*; console-tested once on FW 13.60; errors start with the title id)
+// ps4fake.rs (PS4 fake install, port of ps4mount main.c place_files/hold_*/mount_*; errors start with the title id)
 pub const HOLD: &str = "/system_data/krakenmount/app";
 pub struct Info { pub pkg: kraken_mount_pkg::ps4fake::Pkg, pub app_ver: String, pub title: String }
 pub fn eligible(pkg: &std::path::Path, len: u64) -> Result<Info, String>; // checks 2-4 of Supported sources; Err = why it stays install-only
+pub fn install_refusal(path: &str) -> Option<String>;       // why `install::enqueue` refuses a PS4 package: header ids or param.sfo fail `sfo_check`
 pub fn place(src: &Source) -> std::io::Result<()>;          // the install files + hold dir; all built in memory before any write; Err when in app.db but not `owned`, while pfsmnt/<TID>-* exists, or app.pkg is a file; the link is swapped by rename; a rif/idx read error other than NotFound is an Err
 pub fn mount(tid: &str) -> std::io::Result<()>;             // nullfs HOLD/<TID> -> /user/app/<TID>; no-op when ours is on top; Err while stopping, on a foreign top or a real install
 pub fn unmount(tid: &str, running: &HashSet<String>) -> std::io::Result<()>; // only ours, never MNT_FORCE; Ok when nothing is mounted; Err while running or /mnt/sandbox/pfsmnt/<TID>-* exists
@@ -1234,14 +1368,14 @@ If a newer copy took the port meanwhile (it answers on 127.0.0.1:8097, or the bi
 second). An install running or queued does not keep it: its `/pkg` URL is on port 8097, which the other copy now
 answers, and two copies would scan at once. The install fails and its marker means not installed. `/api/quit` and
 `/api/self_update` still refuse during an install (`install::active()`).
-- `GET /` ui.html (`__VERSION__` filled in; a `ps5/build.sh` build embeds it gzipped, feature `ui-gz`, and sends `Content-Encoding: gzip` to every client, no inflate fallback); `GET /app-icon.png` the app icon (`bundle/icon0.png`, read per request; 404 when missing);
+- `GET /` ui.html (the version and the texts of `locales/ui` filled in by `locales/build.py`; a `ps5/build.sh` build embeds it gzipped, feature `ui-gz`, and sends `Content-Encoding: gzip` to every client, no inflate fallback); `GET /app-icon.png` the app icon (`bundle/icon0.png`, read per request; 404 when missing);
   `GET /kraken.appcache` the AppCache manifest (version + page hash; the page reloads itself on `updateready`, so a
   new build shows at once instead of on the next open). These three are `no-cache`, game art (`/icon/`, `/pic/`,
   asked for with `?v=<cache_built>`) is `max-age=2592000`, so the browser shows kept covers before the payload answers,
   the rest `no-store`.
 - `GET /api/state`:
   `{version, update:{version:"<tag>", size}|null (the installable newer release found at start, see Self-update), busy, scan:{phase:"start"|"scan"|"check"|"idle", done, total} (what runs in the background, for the UI's status line: `start` = `fast_start` is mounting, games checked / the snapshot's ready games; `scan` = a pass runs (`busy`), titles processed / the pass's games, 0/0 during discovery; `check` = the soft drain walks and no pass runs, titles walked / walked + still queued, not shown while it waits for a game; `idle` = none, 0/0), scan_off, paused, waiting:"shadowmount"|null, running:[TID], install:{running, percent: 0..100|null, count: queue + installable + kept (the rail item)},
-  games:[{title_id, title_name, version, path, kind:"pkg"|"folder"|"installed"|"ps4pkg" (a fake-installed PS4 base .pkg: `ps4: true`, PKG badge, Play and Install work, `ng_off` null, `overlay_off` true), packing:"plain"|"zstd"|"lz4"|null (installed: null),
+  games:[{title_id, title_name, version, path, kind:"pkg"|"folder"|"installed"|"ps4pkg" (a fake-installed PS4 base .pkg: `ps4: true`, FPKG badge, Play and Install work, `ng_off` null, `overlay_off` true), packing:"plain"|"zstd"|"lz4"|null (installed: null),
   drive, size, status:"pending"|"checking"|"building"|"ready"|"error"|"duplicate"|"package" (a PS4 base .pkg card, `install_only: true`), error, cache_size, cache_built, backport,
   playgo: bool|null (the memoized "eboot imports PlayGo", null when unknown or `add_emulators` is off), playgo_off: bool (false while `add_emulators` is off),
   crash: {at, process, status}|null (the last crash, from crashes.json, see Crash report; parsed again only when its inode, size or mtime changes),
@@ -1257,7 +1391,7 @@ answers, and two copies would scan at once. The install fails and its marker mea
   retail: bool (only on the installed row of a retail install; 8 bytes of its app.pkg read per poll, ponytail)}],
 
   drives:[{mount, label, kind, total, free, ejectable}], cache:{path, size (the sum of the per-title sizes, see Flow: Cache sizes), free, low_space, ampr_present}, log:[last 100 lines of the last 64 KiB]}`
-- `GET /api/report/<TID>` -> plain text for an issue: Kraken Mount version, a firmware line to fill in,
+- `GET /api/report/<TID>` -> plain text for an issue: Kraken Mount MOD version, a firmware line to fill in,
   the game (name, title id, version, source, kind, drive, status and error; the image file of an image game), ampr-emu-ng (`/api/ampr`
   kind and version), the PlayGo stub (on, off, or not added), the last crash, and the last 40 lines of
   the log tail (64 KiB) that contain the title id; 404 for an invalid or absent library title.
@@ -1279,7 +1413,7 @@ answers, and two copies would scan at once. The install fails and its marker mea
   changed, 204; 404 for an invalid or absent library title, 400 for any other body, 409 for any other title
   (pkg, zstd or LZ4 folder) and for `off` on an install whose `app.pkg` carries its own ampr emulator (`ng_forced`).
 - `POST /api/self_update`, body `{"version":"<tag>"}` -> `update::install`: 200 `{}` once the ELF is downloaded
-  and sent to elfldr; 400 for a missing version or one that is not the newer release found at start; 409 while an install runs or is queued, while a Files job runs, while a scan pass holds `State::work` (checked once the hold below is set), while
+  and sent to elfldr; 400 for a missing version or one that is not the newer release found at start; 409 while an install runs or is queued, while a Files job runs, while a scan pass still holds `State::work` after a minute (waited for once the hold below is set: the update shows up during the first scan; the soft pass holds off as well), while
   a game runs (checked before the download, and with an install or a Files job again before the send: the new copy's `take_port` would be refused) or another update runs or was sent less than 90 s ago; 503 when elfldr does not
   answer on 127.0.0.1:9021 (1 s connect probe before the download, closed at once); 502 + text when the asset
   is over 32 MiB, the download fails (one try), its length is not the asset size or it is not ELF/SELF
@@ -1391,14 +1525,14 @@ answers, and two copies would scan at once. The install fails and its marker mea
   and on 127.0.0.1:10101 (ShadowMount+'s default API port), so clients on the console that only know ShadowMount+
   (Playden, RecompStore) reach it (#126). Loopback only on purpose (ShadowMount+ binds 0.0.0.0): ps5upload on a PC
   probes 10101 and would see both mounters running. Port 10101 answers only `/api/v1/` (anything else: the unknown-route 404 below);
-  while ShadowMount+ still holds it, Kraken Mount binds it again every 2 s, and again after an accept error.
+  while ShadowMount+ still holds it, Kraken Mount MOD binds it again every 2 s, and again after an accept error.
   Body: one JSON object (empty or whitespace = `{}`; anything else 400). Answer: JSON, HTTP 200 with `status: 0`,
   else `{status: <FreeBSD errno>, error}` with HTTP 400 (EINVAL), 404 (ENOENT; also an unknown route), 409
-  (EBUSY, EPERM, EINVAL), 500 (a config save error's errno) or 501 (ENOTSUP). Routes (SMP meaning -> Kraken Mount):
+  (EBUSY, EPERM, EINVAL), 500 (a config save error's errno) or 501 (ENOTSUP). Routes (SMP meaning -> Kraken Mount MOD):
   - `version` -> `{status, api_version: 1, kraken_mount_version, capabilities: ["list_games", "add_manual_source",
     "remove_manual_source", "uninstall_game", "rescan", "fakelib", "fakelib_unlisted", "reregister_missing", "game_info"]}`. A client
     checks a capability, not the version: `fakelib_unlisted` = `games/fakelib` takes a title not in the library yet;
-    `reregister_missing` = a title uninstalled outside Kraken Mount registers again at the next pass, with no restart.
+    `reregister_missing` = a title uninstalled outside Kraken Mount MOD registers again at the next pass, with no restart.
   - `games` -> `{status, count, games: [{title_id, name, version, path, runtime_path (folder: path; pkg: ""; an image game: `path` is the image file, `runtime_path` its mount folder),
     source_type: "folder"|"pkg"|"installed", managed: true (installed: false), installed (= registered), mounted, source_available (= source_present),
     status (the Kraken status), error ("" when none), fakelib_mode: "full"|"disabled" (overlay_off, folder and installed sources only)}]}`; library
@@ -1406,7 +1540,7 @@ answers, and two copies would scan at once. The install fails and its marker mea
   - `games/info {title_id}` -> that title's `games` entry at the top level, its `status` being the API's 0 (as SMP
     answers it; SMP's size, patch and DLC fields are not sent); 404 ENOENT when the title is not in the library.
     RecompStore's installer polls it for its own tile until `installed` is true.
-  - `manual/remove {path}` -> adds `path` to `exclude` (Kraken Mount sees every folder in its scan roots, so
+  - `manual/remove {path}` -> adds `path` to `exclude` (Kraken Mount MOD sees every folder in its scan roots, so
     removing a manual source means not seeing it); `manual/add {path}` -> takes it off `exclude`. Both go by quer3q's
     rule (`set_excluded`): add then puts `path` in `include` while an `exclude` entry above it still covers it, and drops
     the `include` entries below `path` that no longer override an `exclude` entry (including a folder starts it over);
@@ -1436,7 +1570,8 @@ answers, and two copies would scan at once. The install fails and its marker mea
   (see Install). Job = `{id, title_id, name, kind: "game"|"update"|"patch"|"dlc", done_bytes, total_bytes,
   phase: "wait"|"download"|"install", error}` (`error` is always null, reserved: a job's error is in `results`); `results` = the last result per source path: `done`, `cancelled` or
   the error text. Row = `{id (= path), path, title_id, name, version, kind: "game"|"patch"|"dlc", size, drive,
-  installed_version|null, retail}`. `installable` = patch/DLC packages of the last scan not installed yet; `kept` =
+  installed_version|null, retail, pkg_retail}` (`retail`: the installed copy is retail, PS4 by the `scan::pkg_retail`
+  signature check; `pkg_retail`: the package is an official patch). `installable` = patch/DLC packages of the last scan not installed yet; `kept` =
   `.pkg` duplicates of an installed title (kind `game`) plus patch/DLC packages already installed. A patch is
   installed when the installed copy's appmeta version is not older than the patch's (a patch with no version stays
   installable; `/user/patch/<TID>` is not read, ponytail); a DLC when `sceAppInstUtilGetAddcontInstalledStatus`
@@ -1456,7 +1591,21 @@ answers, and two copies would scan at once. The install fails and its marker mea
   `.pkg` (409 with the reason). Removes the file only (no uninstall, no cache change), drops it from the game and
   package rows, wakes the scan.
 - `GET|HEAD /pkg/<token>/<name>` (loopback only): the running install's `.pkg` for the console installer (see Install).
-- `POST /api/eject`, body: the drive's mount path (`/mnt/usb0`) -> 204 once the path is no longer a
+- Network storages (`src/netfs/store.rs`, `flink.rs`; every one is reachable from the LAN, like the rest): `GET /api/network`
+  -> `{storages: [{id, name, protocol, host, port, user, has_pass, packages, online, error, checked, free, pkgs}], pairing:
+  null|{address, check, state: connecting|waiting|done|denied|failed|cancelled, error, id}}` (never a password or FLINK
+  secret); `POST /api/network/save` `{id?, name, protocol: smb|ftp|nfs, host, port, user, pass?, packages}` -> 200 `{id}`,
+  400 bad field or type (`pass` absent or null keeps the saved one for the same server), 404 unknown id, 409 at 9 storages or
+  while in use (a Dump Forge entry takes only `name` and `packages`); `POST /api/network/pair` `{host, port?}` -> 202, 400 bad or
+  non-local address, 409 while one runs or at 9 storages; `POST /api/network/pair/cancel` -> 204; `POST /api/network/forget`
+  (body the id) -> 204, 404, 409 in use; `POST /api/network/refresh` -> 204 (reconnect all, rescan packages).
+- `POST /api/ntfs/write` `{vol, on}` -> 204; 404 unknown volume; 409 with the reason (dirty volume, a Files job uses it).
+- `/api/state` `drives` lists the local drives, then `store::drives()` (kind `net`: `protocol`, `online`; kind `ntfs`:
+  `writable`, `dirty`, `reason`, `ejectable` true). `GET /api/install` rows include the network packages (deduped by path);
+  `POST /api/install` takes a `net://`/`ntfs://` `.pkg` (400 not `.pkg`, 404 unreadable, 409 still being copied);
+  delete-source of a network row only inside its storage's packages folder.
+- `POST /api/eject`, body: the drive's mount path (`/mnt/usb0`, or `ntfs://<vol>`: hold, 409 while a Files job or an install
+  uses it, then `ntfs::eject`) -> 204 once the path is no longer a
   mount point; 400 when not ejectable, 404 when not mounted, 409 while the scan loop is in a pass
   (try-lock of `State::work`, held to the end so no pass builds, registers or remounts meanwhile),
   while a game runs, 409 `an install is running` when `install::hold_drive` refuses (the hold is taken before the Files job check and kept to the end, so no Files job or install starts on the drive meanwhile), while a Files job runs, when another partition of the same disk (`/dev/daN` followed by the end, `p` or
@@ -1474,14 +1623,14 @@ answers, and two copies would scan at once. The install fails and its marker mea
   a new `cache_built` (an appmeta icon before the first build) can show the old copy until then.
 - At most 32 connections are handled at once (ports 8097 and 10101 together); a further one is closed at accept. Each socket has a 5 s read timeout (fires only when no bytes arrive; the `/pkg` Range server sets its own), so an idle client frees its thread; a request not read whole within 10 s is dropped unanswered (a client trickling bytes).
 - `GET /file/data/...` only with `debug=1`; 404 when any path component is a symlink. `POST /api/quit`: loopback with an empty body (a newer copy
-  taking over) or body `shutdown` from any host (the UI's Stop button, toast "Kraken Mount stopped"; first
+  taking over) or body `shutdown` from any host (the UI's Stop button, toast "Kraken Mount MOD stopped"; first
   `shutdown::release_all`: our title stacks and images are unmounted, see Shutdown; a newer copy unmounts nothing); both call `fan::restore_on_stop` right before the exit (not the
   port-taken exit of `rebind`: the newer copy owns the fan then); 409 while a game runs or an install runs or is queued, and (a newer copy only) while a scan pass holds `State::work`:
   quitting mid-build would leave a cache without `.built`; once taken, the lock is held until exit. A copy loaded by
   hand or by a payload manager during a build longer than `take_port`'s 5 s therefore exits with the port-busy toast.
 
 ## Self copy and start on open (as Dump Forge)
-`ps5/build.sh` first writes `target/ps5/ui.html.gz` (the page with the version filled in, `gzip -9n`; both stages
+`ps5/build.sh` first writes `target/ps5/ui.html.gz` (the page from `locales/build.py page`, `gzip -9n`; both stages
 embed it, feature `ui-gz`, env `KRAKEN_UI_GZ`), then builds twice: stage 1, then stage 2 (`--features self-copy`,
 env `KRAKEN_SELF_ELF`) embedding stage 1 and the assets (ampr-emu-ng, dlc_emu, pgo_stub with their `VERSION`s,
 `icon0.png`). Stage 1 embeds no asset: `main::bundled(name)` reads `/data/krakenmount/bundle/<name>` there (the
@@ -1507,14 +1656,23 @@ each release carries `payloads.json` (a custom repository, `https://github.com/q
 ## Build and check
 `cargo check --workspace --locked --target x86_64-unknown-freebsd` (fast, host; CI runs it with `RUSTFLAGS=-Dwarnings`). The main
 crate builds only for the PS5 target, so it has no tests; the pkg crate's crypto tests run on the host:
-`cargo test -p kraken-mount-pkg --locked`. CI (`check` job) also runs `node --check` on the scripts of `src/ui.html` (both `<script>` blocks extracted into one file).
-Full payload: `ps5/build.sh` (Docker).
+`cargo test -p kraken-mount-pkg --locked`. CI (`check` job) also runs `node --check` on the scripts of the built page (both `<script>` blocks extracted into one file).
+Texts live outside the code, one JSON file per language: `locales/ui/` (the web page) and `locales/toasts/` (`include_str!` in `src/i18n.rs`),
+`en.json` being the source of the keys. `locales/build.py` fails on a bad file, an unknown or repeated key, an empty text, `{name}` placeholders
+that differ from English, or `LANGS` / `UI_LANGS` / `locales/ui` naming different languages; a missing text is only listed and shows in English.
+`build.py review <language>` prints each text under the English one. `src/ui.html` holds the `__MESSAGES__` and `__VERSION__` marks, so it runs only
+once built (`python3 locales/build.py page <file>`). `locales/README.md` is the translators' guide.
+The image takes the PS5 SDK's last release for its prebuilt libc++ and libunwind and installs a pinned commit of the SDK's master over it
+(`SDK_COMMIT` in `ps5/Dockerfile`), whose crt knows the kernel offsets of newer firmware.
+Full payload: `ps5/build.sh` (Docker); it checks `vendor/ntfs-browser/SHA256SUMS` and `vendor/ntfs-3g/SHA256SUMS`, compiles the vendored disk code
+(`-O2`, third-party: no `-Werror`) into `target/ps5/shim/ntfsb_*.o` and `ps5/ntfs3g.c` (`-Werror`) against NTFS-3G
+built in the image under `/opt/ntfs-3g`; `ps5/linker.sh` links them.
 Release (`.github/workflows/build.yml`, on a `v*` tag): checkout, the tag must equal `v` + Cargo.toml's version,
 `sha256sum -c SHA256SUMS`, then `ps5/make-payloads-json.sh kraken-mount.elf payloads.json`, and a draft release with
 `kraken-mount.elf`, `SHA256SUMS` and `payloads.json` (not in SHA256SUMS).
 `ps5/make-payloads-json.sh <elf> [out.json]` (default `payloads.json`): the ps5-payload-manager catalog
-(schema: itsPLK/ps5-payload-manager `CUSTOM_REPOSITORIES.md`), top-level `name` "Kraken Mount" and one payload: id
-`kraken-mount`, name `Kraken Mount`, filename `kraken-mount.elf`, url
+(schema: itsPLK/ps5-payload-manager `CUSTOM_REPOSITORIES.md`), top-level `name` "Kraken Mount MOD" and one payload: id
+`kraken-mount`, name `Kraken Mount MOD`, filename `kraken-mount.elf`, url
 `https://github.com/$GITHUB_REPOSITORY/releases/download/v<version>/kraken-mount.elf` (repo default
 `quer3q/kraken-mount`), version `v<Cargo.toml version>`, `last_update` (`PAYLOADS_DATE`, default today UTC), a
 one-line description, category `Utilities & Tools`, checksum = sha256 of the ELF, author `quer3q`, source and

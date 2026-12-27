@@ -48,11 +48,11 @@ sha=$(sha256sum -- "$elf" | cut -d' ' -f1)
 
 printf '%s\n' \
   '{' \
-  '  "name": "Kraken Mount",' \
+  '  "name": "Kraken Mount MOD",' \
   '  "payloads": [' \
   '    {' \
   '      "id": "kraken-mount",' \
-  '      "name": "Kraken Mount",' \
+  '      "name": "Kraken Mount MOD",' \
   '      "filename": "kraken-mount.elf",' \
   "      \"url\": \"https://github.com/$repo/releases/download/v$version/$asset\"," \
   "      \"version\": \"v$version\"," \

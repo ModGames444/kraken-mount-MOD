@@ -1,0 +1,16 @@
+{
+  "started": "Kraken Mount MOD запущен",
+  "stopped": "Kraken Mount MOD остановлен",
+  "port_busy": "Kraken Mount MOD: порт {port} занят (старая копия с запущенной игрой или другое приложение?); не запущен",
+  "low_space": "Kraken Mount MOD: на /data свободно всего {gb} ГБ",
+  "cannot_create": "Kraken Mount MOD: не удаётся создать {dir}: {err}",
+  "registered": "{name}: игра зарегистрирована",
+  "registered_many": "Зарегистрировано игр: {n}",
+  "ampr_updated": "ampr-emu-ng {version} установлен",
+  "moved": "{name}: игра перемещена в {path}",
+  "failed": "{name}: ошибка, см. журнал",
+  "failed_many": "Ошибка у игр: {n}, см. журнал",
+  "deleted": "{name}: игра удалена",
+  "kstuff_missing": "Kraken Mount MOD: {tid} не запустилась: kstuff не запущен",
+  "smp_running": "Kraken Mount MOD: запущен ShadowMount+; ожидание его остановки"
+}

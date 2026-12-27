@@ -8,7 +8,7 @@ use std::sync::Mutex;
 
 /// One empty file per title whose base install we handed to the installer, removed only on success.
 pub const MARKERS: &str = "/data/krakenmount/installing";
-/// Kraken Mount's own home-screen tile (register.rs TILE_ID): never a game.
+/// Kraken Mount MOD's own home-screen tile (register.rs TILE_ID): never a game.
 const TILE_ID: &str = "KRKN00001";
 
 /// An installed game.
@@ -46,7 +46,7 @@ pub fn copy_in(root: &Path, tid: &str) -> Option<PathBuf> {
         })
 }
 
-/// A copy exists and Kraken Mount has no unfinished install of it.
+/// A copy exists and Kraken Mount MOD has no unfinished install of it.
 pub fn is_installed(tid: &str) -> bool {
     installed_in(Path::new("/"), tid)
 }

@@ -2,7 +2,6 @@
 //! gasb07, GPL-3.0-or-later). A fake-signed PS4 base `.pkg` gets the files a real install leaves behind, an
 //! `app.pkg` symlink in a hold dir under /system_data, a nullfs of that dir over /user/app/<TID>, and
 //! InstallAll; the system mounts the PFS at launch. Kraken never mounts a PS4 PFS or LVD itself.
-//! Console-tested on FW 13.60 with one game (base and merged packages).
 
 use crate::register::Mnt;
 use crate::scan::Source;
@@ -50,7 +49,7 @@ fn err(m: String) -> io::Error {
 /// (`scan::cnt_file`); the protected ones (license.dat, nptitle.dat, npbind.dat) come decrypted from the
 /// ps5upload-fpkg reader, which only opens a fake-signed package (zero passcode). Userland reads only.
 /// ponytail: `cnt_file` gives None for an I/O error too, so a read hiccup there is kept as "no param.sfo"
-/// until the file changes or Kraken Mount restarts.
+/// until the file changes or Kraken Mount MOD restarts (only Ok verdicts go to scan_memo.json).
 fn read(path: &Path, len: u64) -> io::Result<Parts> {
     use std::os::unix::fs::FileExt;
     let mut head = vec![0u8; 0x1000];
@@ -94,6 +93,48 @@ fn read(path: &Path, len: u64) -> io::Result<Parts> {
 type Memo = HashMap<PathBuf, (u64, SystemTime, Result<Info, String>)>;
 static MEMO: Mutex<Option<Memo>> = Mutex::new(None);
 
+/// The disk memo of an eligible package: `[head hex, app_ver, title]` (the head rebuilds the `Pkg`).
+/// A head that does not read back now (the file changed): null, which no read accepts.
+fn to_memo(pkg: &Path, i: &Info) -> serde_json::Value {
+    use std::os::unix::fs::FileExt;
+    let mut head = vec![0u8; 0x1000];
+    match fs::File::open(pkg).and_then(|f| f.read_exact_at(&mut head, 0)) {
+        Ok(()) => serde_json::json!([crate::memo::hex(&head), i.app_ver, i.title]),
+        Err(_) => serde_json::Value::Null,
+    }
+}
+
+fn from_memo(v: &serde_json::Value, len: u64) -> Option<Info> {
+    let [head, app_ver, title] = <[String; 3]>::try_from(crate::memo::strs(v, 3)?).ok()?;
+    let pkg = build::Pkg::parse(&crate::memo::unhex(&head)?).filter(|p| p.pkg_size() == len)?;
+    Some(Info { pkg, app_ver, title })
+}
+
+/// Why the console installer must not get this PS4 package (ps4mount: such a param.sfo powered a console off).
+/// An unreadable package is refused too: the check cannot pass without its param.sfo.
+pub fn install_refusal(path: &str) -> Option<String> {
+    let mut head = vec![0u8; 0x1000];
+    let read = crate::netfs::open(path).and_then(|f| crate::scan::read_exact_at(&f, &mut head, 0));
+    if let Err(e) = read {
+        return Some(format!("the package can't be read: {e}"));
+    }
+    if !head.starts_with(b"\x7FCNT") {
+        return None;
+    }
+    let why = match build::Pkg::parse(&head) {
+        None => "its header has no well-formed content id and sizes".into(),
+        Some(pkg) => match crate::scan::cnt_file(Path::new(path), "param.sfo") {
+            None => "no param.sfo".into(),
+            Some(sfo) => match build::sfo_check(&sfo, &pkg) {
+                Ok(_) => return None,
+                Err(e) if e.starts_with("param.sfo") => e,
+                Err(e) => format!("param.sfo: {e}"),
+            },
+        },
+    };
+    Some(format!("{why}; installing it can power the console off"))
+}
+
 /// Design section 2, checks 2-4; Err: why it stays an install-only package. Memoized by (path, size,
 /// mtime) like `scan::pkg_class`; an OS error is not kept (retried next pass).
 pub fn eligible(pkg: &Path, len: u64) -> Result<Info, String> {
@@ -103,10 +144,19 @@ pub fn eligible(pkg: &Path, len: u64) -> Result<Info, String> {
             return r.clone();
         }
     }
+    let st = crate::memo::stamp(len, mtime);
+    if let Some(r) = crate::memo::get("ps4fake", pkg, st).and_then(|v| from_memo(&v, len)).map(Ok) {
+        MEMO.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(pkg.to_path_buf(), (len, mtime, r.clone()));
+        return r;
+    }
     let r = read(pkg, len);
     let os_error = r.as_ref().err().is_some_and(|e| e.raw_os_error().is_some());
     let r = r.map(|p| p.info).map_err(|e| e.to_string());
     if !os_error {
+        // Only Ok goes to disk: an Err may be a read hiccup (cnt_file), retried at the next start.
+        if let Ok(i) = &r {
+            crate::memo::put("ps4fake", pkg, st, to_memo(pkg, i));
+        }
         MEMO.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(pkg.to_path_buf(), (len, mtime, r.clone()));
     }
     r
@@ -146,7 +196,7 @@ pub fn place(src: &Source) -> io::Result<()> {
     // Someone else's row (a real install on an unplugged drive, another tool): never written over.
     // Unreadable app.db: refused, not read as "not there" (it could be someone else's row).
     if crate::register::app_db_has(tid).map_err(|e| io::Error::new(e.kind(), format!("{tid}: {e}")))? && !owned(tid) {
-        return Err(err(format!("{tid}: in app.db but not Kraken Mount's; not fake-installed")));
+        return Err(err(format!("{tid}: in app.db but not Kraken Mount MOD's; not fake-installed")));
     }
     // Its files are not rewritten while the system still holds the package.
     pfs_free(tid, &dst)?;
@@ -162,8 +212,7 @@ fn place_in(root: &Path, pkg_path: &Path, tid: &str) -> io::Result<()> {
     // app.json and the PlayGo database carry the content_uri. When the package's own path is not an accepted
     // prefix (accepted_content_uri: the M.2 drive), they name the mount point /user/app/<TID>/app.pkg instead:
     // the nullfs of the hold dir puts the app.pkg link there, where a real install's package sits. The link keeps
-    // the real path, so the PFS is still mounted from the drive. Console-tested on FW 12.00 (CUSA00775 from
-    // /mnt/ext1/homebrew).
+    // the real path, so the PFS is still mounted from the drive.
     let mounted_pkg = format!("{APP}/{tid}/app.pkg");
     let url: &str = if accepted_content_uri(target_str) { target_str } else { &mounted_pkg };
     let Parts { info: Info { pkg, app_ver, .. }, sfo, license, playgo, nptitle, npbind } = read(pkg_path, fs::metadata(pkg_path)?.len())?;
@@ -177,7 +226,7 @@ fn place_in(root: &Path, pkg_path: &Path, tid: &str) -> io::Result<()> {
     // A file there is a real package (an install through our nullfs): never replaced, so nothing below is written.
     let link = at(&format!("{HOLD}/{tid}/app.pkg"));
     if fs::symlink_metadata(&link).is_ok_and(|m| !m.file_type().is_symlink()) {
-        return Err(err(format!("{} is a file, not Kraken Mount's link; left alone", link.display())));
+        return Err(err(format!("{} is a file, not Kraken Mount MOD's link; left alone", link.display())));
     }
     let cid = pkg.content_id();
 
@@ -278,14 +327,14 @@ pub fn mount(tid: &str) -> io::Result<()> {
     let (hold, dst) = paths(tid)?;
     let _stack = crate::register::lock_stacks();
     if crate::shutdown::stopping() {
-        return Err(err(format!("{tid}: Kraken Mount is stopping or in rest mode; {dst} not mounted")));
+        return Err(err(format!("{tid}: Kraken Mount MOD is stopping or in rest mode; {dst} not mounted")));
     }
     if !fs::symlink_metadata(format!("{hold}/app.pkg")).is_ok_and(|m| m.file_type().is_symlink()) {
         return Err(err(format!("{tid}: {hold}/app.pkg is not a link; {dst} not mounted")));
     }
     match top(&dst).map_err(|e| err(format!("{tid}: {dst}: {e}")))? {
         Some(m) if ours(&m, &hold) => Ok(()),
-        Some(m) => Err(err(format!("{tid}: {dst}: top is a {} of {}, not Kraken Mount's; left alone", m.fstype, m.from))),
+        Some(m) => Err(err(format!("{tid}: {dst}: top is a {} of {}, not Kraken Mount MOD's; left alone", m.fstype, m.from))),
         None => {
             if let Some(p) = crate::installed::copy_in(Path::new("/"), tid) {
                 return Err(err(format!("{tid}: installed on the console ({}); {dst} not mounted", p.display())));
@@ -318,7 +367,7 @@ fn unmount_locked(tid: &str, running: bool) -> io::Result<()> {
     match top(&dst).map_err(|e| err(format!("{tid}: {dst}: {e}")))? {
         None => return Ok(()),
         Some(m) if !ours(&m, &hold) => {
-            return Err(err(format!("{tid}: {dst}: top is a {} of {}, not Kraken Mount's; left alone", m.fstype, m.from)))
+            return Err(err(format!("{tid}: {dst}: top is a {} of {}, not Kraken Mount MOD's; left alone", m.fstype, m.from)))
         }
         Some(_) => {}
     }
@@ -354,7 +403,7 @@ fn content_id(tid: &str) -> Option<String> {
     (info.pkg.title_id() == tid).then(|| info.pkg.content_id().to_string())
 }
 
-/// Kraken Mount made this fake install: its hold dir holds the app.pkg link.
+/// Kraken Mount MOD made this fake install: its hold dir holds the app.pkg link.
 pub fn owned(tid: &str) -> bool {
     paths(tid).is_ok_and(|(hold, _)| fs::symlink_metadata(format!("{hold}/app.pkg")).is_ok_and(|m| m.file_type().is_symlink()))
 }
@@ -387,7 +436,7 @@ pub fn remove(tid: &str, running: &HashSet<String>) -> io::Result<()> {
     // A file there is a real package written through our nullfs: remove_dir_all would delete it.
     let pkg = format!("{hold}/app.pkg");
     if fs::symlink_metadata(&pkg).is_ok_and(|m| !m.file_type().is_symlink()) {
-        return Err(err(format!("{tid}: {pkg} is a file, not Kraken Mount's link; not removed")));
+        return Err(err(format!("{tid}: {pkg} is a file, not Kraken Mount MOD's link; not removed")));
     }
     {
         let _stack = crate::register::lock_stacks();

@@ -50,7 +50,7 @@ pub enum Fs {
     Pfs,
     /// The outer `.ffpfsc` container (mounted as pfs).
     Pfsc,
-    /// A PS4 `.pkg` (`\x7FCNT`): only unpacked (Files tab), never mounted (LVD attach takes no offset, console-tested).
+    /// A PS4 `.pkg` (`\x7FCNT`): only unpacked (Files tab), never mounted (LVD attach takes no offset).
     Ps4Pkg,
 }
 
@@ -112,6 +112,7 @@ pub fn fs_of(path: &Path) -> Option<Fs> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     match ext.as_str() {
         "exfat" => Some(Fs::Exfat),
+        "zstd" => Some(Fs::Exfat), // un .zstd es un exFAT con otra extension: mismo formato, mismo montaje
         "ffpkg" => Some(Fs::Ufs),
         "ffpfs" => Some(Fs::Pfs),
         "ffpfsc" => Some(Fs::Pfsc),
@@ -119,7 +120,7 @@ pub fn fs_of(path: &Path) -> Option<Fs> {
     }
 }
 
-/// A `.exfat`, `.ffpkg`, `.ffpfs` or `.ffpfsc` file.
+/// A `.exfat`, `.zstd` (exFAT con otra extension), `.ffpkg`, `.ffpfs` or `.ffpfsc` file.
 pub fn is_image(path: &Path) -> bool {
     fs_of(path).is_some()
 }

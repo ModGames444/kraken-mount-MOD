@@ -1,0 +1,16 @@
+{
+  "started": "Kraken Mount MOD a pornit",
+  "stopped": "Kraken Mount MOD s-a oprit",
+  "port_busy": "Kraken Mount MOD: portul {port} este ocupat (o copie mai veche cu un joc în rulare sau altă aplicație?); nu a pornit",
+  "low_space": "Kraken Mount MOD: /data are doar {gb} GB liberi",
+  "cannot_create": "Kraken Mount MOD: nu se poate crea {dir}: {err}",
+  "registered": "{name} înregistrat",
+  "registered_many": "{n} jocuri înregistrate",
+  "ampr_updated": "ampr-emu-ng {version} instalat",
+  "moved": "{name} mutat în {path}",
+  "failed": "{name}: eșuat, vezi jurnalul",
+  "failed_many": "{n} jocuri eșuate, vezi jurnalul",
+  "deleted": "{name} șters",
+  "kstuff_missing": "Kraken Mount MOD: {tid} nu a pornit: kstuff nu rulează",
+  "smp_running": "Kraken Mount MOD: ShadowMount+ rulează; se așteaptă oprirea lui"
+}

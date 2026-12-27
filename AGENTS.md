@@ -4,10 +4,10 @@ Instructions for coding agents working in this repo. Read this first, then `DESI
 
 ## What this is
 
-Kraken Mount: a Rust ELF payload for the PS5 (jailbroken, elfldr). It finds games on the internal SSD
+Kraken Mount MOD: a Rust ELF payload for the PS5 (jailbroken, elfldr). It finds games on the internal SSD
 and USB/extended drives, keeps a per-game cache on the internal SSD, registers each game on the home
 screen without installing it, and at launch mounts the game's fakelib plus ampr-emu-ng into the game
-sandbox. Web UI on port 8097 (opened from the "Kraken Mount" home-screen tile).
+sandbox. Web UI on port 8097 (opened from the "Kraken Mount MOD" home-screen tile).
 
 - Sources: debug FPKG `.pkg` files, game folders (plain, zstd or LZ4 AMPR packs) and `.exfat`/`.ffpkg`/`.ffpfs`/`.ffpfsc`
   images (read by ps5-dump-forge's readers, then mounted read-only as a folder source; `src/image.rs`), plus games installed on the
@@ -17,7 +17,7 @@ sandbox. Web UI on port 8097 (opened from the "Kraken Mount" home-screen tile).
 - PS4 (CUSA) games, the ShadowMountPlus way: folders named by `sce_sys/param.sfo` (a `param.json` without a titleId does
   not count), images holding one. A fake-signed PS4 base `.pkg` is fake-installed the ps4mount way (`src/ps4fake.rs`: install
   files, an `app.pkg` symlink in `/system_data/krakenmount/app/<TID>`, nullfs over `/user/app/<TID>`, InstallAll; the system
-  mounts the PFS at launch). Kraken never mounts a PS4 PFS or LVD itself (console-tested: it fails, one option set panicked
+  mounts the PFS at launch). Kraken never mounts a PS4 PFS or LVD itself (it fails, and one option set panics
   the kernel). The Files tab can still unpack a PS4 `.pkg`; PS4 base, patch and DLC packages also install through the console
   installer (Install tab). A patch needs the base installed (on a registered-only title the installer fails with 0x80020002);
   a patch for a fake-installed title is not supported yet. Nothing else.
@@ -59,7 +59,7 @@ sandbox. Web UI on port 8097 (opened from the "Kraken Mount" home-screen tile).
 | `src/net.rs` | HTTPS GET over the console's sceHttp/sceSsl (ampr-emu-ng auto-update, self-update) |
 | `src/shutdown.rs` | console shutdown and rest-mode watch, release_all (title stacks, then images, then the PS4 fake-install mounts; also the UI's Stop) |
 | `src/fan.rs` | Fan tab: the `/dev/icc_fan` target temperature, SoC/CPU/M.2 temperatures (`fan_*` settings, `GET /api/fan`) |
-| `src/update.rs` | self-update: latest Kraken Mount release checked at start, `/api/self_update` sends it to elfldr |
+| `src/update.rs` | self-update: latest Kraken Mount MOD release checked at start, `/api/self_update` sends it to elfldr |
 | `src/i18n.rs` | toast texts in the console language (27 languages; the UI has 11) |
 | `crates/kraken-mount-pkg` | FPKG reader and its Kraken decoder (`decoder` module); the PS4 install-file builders (`ps4fake`, port of ps4mount build.c) |
 | `ps5/` | Docker build, linker, C shims (`compat.c` holds PS5 libc adapters, `appdb.c` writes app.db through the SQLite amalgamation the Dockerfile fetches) |
@@ -81,7 +81,7 @@ sandbox. Web UI on port 8097 (opened from the "Kraken Mount" home-screen tile).
 
 ## Rules
 
-- Naming: "Kraken Mount" in anything the user sees (UI, toasts, tile); `kraken-mount` for identifiers.
+- Naming: "Kraken Mount MOD" in anything the user sees (UI, toasts, tile); `kraken-mount` for identifiers.
   Paths on the PS5 stay `krakenmount` (`/data/krakenmount/...`, `/user/data/krakenmount/...`): never
   rename them.
 - `DESIGN.md` is the contract. Change it together with the code, and keep module interface names.
@@ -90,6 +90,9 @@ sandbox. Web UI on port 8097 (opened from the "Kraken Mount" home-screen tile).
   homebrew (`scan::homebrew`) does not pause it, but its own title is never touched and purge still waits.
   The same holds for `/user/app/<TID>`: only a nullfs of our hold dir is ever unmounted there, never forced, never while
   `/mnt/sandbox/pfsmnt/<TID>-*` exists.
+  The one system mount Kraken takes down is ShellCore's nullfs of `/system/common/lib` in an ended sandbox
+  (`launch.rs` `poll_rests`): only after the session with an overlay ended, as the sandbox's last mount in two
+  looks in a row, with no process of the title alive, never forced.
 - `/app0` is writable. Game-written files in a cache survive Rebuild (`.built`); only Purge deletes them.
 - Old-layout caches (`/data/krakenmount/<TID>`) are deleted by hand: no cleanup code for them.
 - Pkg-specific behaviour in ng goes behind `pkg_mode()`; zstd/LZ4 behaviour stays unchanged. Pkg perf

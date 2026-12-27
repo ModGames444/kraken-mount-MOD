@@ -1,4 +1,4 @@
-//! Kraken Mount: start-up, the scan loop, self copy, bundled ampr-emu-ng (DESIGN.md).
+//! Kraken Mount MOD: start-up, the scan loop, self copy, bundled ampr-emu-ng (DESIGN.md).
 
 #[macro_use]
 mod sys;
@@ -15,6 +15,7 @@ mod files;
 mod launch;
 mod memo;
 mod net;
+mod netfs;
 mod ps4fake;
 mod register;
 mod scan;
@@ -22,8 +23,6 @@ mod shutdown;
 mod soft;
 mod start;
 mod storage;
-mod telemetry;
-mod telemetry_math;
 mod update;
 mod web;
 
@@ -207,7 +206,7 @@ fn process(
         // We may mount it now: a later install of it gets its stack checked again.
         NO_OLD_MOUNT.lock().unwrap().retain(|t| t != tid);
     }
-    // Uninstalled outside Kraken Mount since this run registered it: it registers in full again.
+    // Uninstalled outside Kraken Mount MOD since this run registered it: it registers in full again.
     // ponytail: a deleted app.db row with the staged files left is not seen. installed_pkg has no staged files.
     if src.kind != Kind::Installed && src.kind != Kind::Ps4Pkg && !scan::installed_pkg(src) && registered.contains(tid) && !register::staged(tid) {
         log!("{tid}: no longer on the home screen; registering again");
@@ -297,7 +296,7 @@ fn process(
 /// Titles of a pass that get new PS4 fake-install files and an InstallAll (ps4mount batches 5).
 const PS4_BATCH: usize = 5;
 
-/// A fake-installed PS4 package (DESIGN.md PS4 fake install; console-tested on FW 13.60 with one game). `process` has already
+/// A fake-installed PS4 package (DESIGN.md PS4 fake install). `process` has already
 /// returned for a running title, so nothing of a running one is placed, mounted, unmounted or removed.
 #[allow(clippy::too_many_arguments)]
 fn process_ps4(
@@ -397,7 +396,7 @@ fn top_at(dst: &str) -> std::io::Result<Option<(String, String)>> {
     Ok(register::mount_source(dst)?.map(|m| (m.fstype, m.from)))
 }
 
-/// Whether a mount is one Kraken Mount made for `tid`: a nullfs/unionfs of its cache, a path under a
+/// Whether a mount is one Kraken Mount MOD made for `tid`: a nullfs/unionfs of its cache, a path under a
 /// scan root or a backport dir; never the system's (`register::controlled`), so root "/" claims nothing.
 /// ponytail: path rules, not a record of what register mounted.
 fn ours(fstype: &str, from: &str, tid: &str, roots: &[String]) -> bool {
@@ -422,7 +421,7 @@ fn drop_old_mount(s: &Settings, tid: &str) {
     for _ in 0..4 {
         match top_at(&dst) {
             Ok(Some((fstype, from))) if ours(&fstype, &from, tid, &roots) => {
-                log!("{tid}: installed: unmounting Kraken Mount's {dst} ({fstype} of {from})");
+                log!("{tid}: installed: unmounting Kraken Mount MOD's {dst} ({fstype} of {from})");
                 if let Err(e) = sys::unmount(&dst, 0) {
                     log!("{tid}: installed: unmount {dst} ({from}): {e}; retried next pass");
                     return;
@@ -1030,7 +1029,7 @@ fn wait_ready(state: &State) {
             }
             Some(w) if !waiting => {
                 log!("waiting before start-up: {w}");
-                toast(&s, i18n::smp_running(i18n::lang()));
+                toast(&s, &i18n::smp_running(i18n::lang()));
                 waiting = true;
             }
             Some(_) => {}
@@ -1190,7 +1189,7 @@ fn main() {
         toast(&s, &i18n::port_busy(i18n::lang(), web::PORT));
         return;
     };
-    toast(&s, i18n::started(i18n::lang()));
+    toast(&s, &i18n::started(i18n::lang()));
     install_bundled_ampr();
     prepare_ampr();
     update::spawn_check();
@@ -1208,6 +1207,8 @@ fn main() {
     }
     let web_state = state.clone();
     std::thread::spawn(move || web::serve(web_state, listener));
+    // After the web server is up; it spawns its own thread and never blocks.
+    netfs::store::start();
     // The web UI is up; nothing mounts until ShadowMount+ is gone.
     wait_ready(&state);
     // After wait_ready: ShadowMount+ writes the same fan byte.

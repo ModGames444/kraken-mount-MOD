@@ -1,0 +1,16 @@
+{
+  "started": "Kraken Mount MOD เริ่มทำงานแล้ว",
+  "stopped": "Kraken Mount MOD หยุดทำงานแล้ว",
+  "port_busy": "Kraken Mount MOD: พอร์ต {port} ถูกใช้งานอยู่ (สำเนาเก่าที่กำลังเล่นเกม หรือแอปอื่น?); ไม่ได้เริ่มทำงาน",
+  "low_space": "Kraken Mount MOD: /data เหลือพื้นที่ว่างเพียง {gb} GB",
+  "cannot_create": "Kraken Mount MOD: ไม่สามารถสร้าง {dir}: {err}",
+  "registered": "ลงทะเบียน {name} แล้ว",
+  "registered_many": "ลงทะเบียนเกมแล้ว {n} เกม",
+  "ampr_updated": "ติดตั้ง ampr-emu-ng {version} แล้ว",
+  "moved": "ย้าย {name} ไปที่ {path} แล้ว",
+  "failed": "{name}: ล้มเหลว ดูบันทึก",
+  "failed_many": "เกมล้มเหลว {n} เกม ดูบันทึก",
+  "deleted": "ลบ {name} แล้ว",
+  "kstuff_missing": "Kraken Mount MOD: {tid} ไม่เริ่มทำงาน: kstuff ไม่ได้ทำงานอยู่",
+  "smp_running": "Kraken Mount MOD: ShadowMount+ กำลังทำงาน; กำลังรอให้หยุด"
+}

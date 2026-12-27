@@ -142,6 +142,7 @@ impl Package {
         serde_json::json!({
             "path": self.path.to_str(), "kind": pkg_kind_str(self.kind), "cid": self.content_id, "tid": self.title_id,
             "name": self.title_name, "version": self.version, "size": self.size, "drive": self.drive,
+            "retail": self.retail,
         })
     }
 
@@ -151,6 +152,7 @@ impl Package {
             content_id: v["cid"].as_str()?.to_owned(), title_id: v["tid"].as_str()?.to_owned(),
             title_name: v["name"].as_str()?.to_owned(), version: v["version"].as_str()?.to_owned(),
             size: v["size"].as_u64()?, drive: v["drive"].as_str()?.to_owned(),
+            retail: v["retail"].as_bool().unwrap_or(false),
         })
     }
 }
@@ -302,6 +304,41 @@ pub struct Package {
     pub version: String,
     pub size: u64,
     pub drive: String,
+    /// An official (retail) patch: the console installs it only over a retail base. Always false for base and DLC.
+    pub retail: bool,
+}
+
+/// Classifies any `.pkg`, local or virtual (`net://`, `ntfs://`), read through netfs and memoized
+/// as the scan's packages (a virtual one by its size and whole-second mtime). A PS5 base is a Package too.
+pub fn package_at(path: &str) -> Option<Package> {
+    let p = Path::new(path);
+    let (size, mtime, drive) = if crate::netfs::is_virtual(path) {
+        let e = crate::netfs::stat(path).ok().filter(|e| !e.dir)?;
+        let mtime = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(e.mtime.max(0) as u64);
+        (e.size, mtime, crate::netfs::storage_of(path)?.to_string())
+    } else {
+        let m = fs::metadata(p).ok().filter(|m| m.is_file())?;
+        (m.len(), m.modified().ok()?, crate::storage::drive_of(p))
+    };
+    let (kind, content_id, title_id, title_name, version) = pkg_class(p, size, mtime)?;
+    let retail = kind == PkgKind::Patch && pkg_retail(p, size, mtime).unwrap_or(false);
+    Some(Package { path: p.to_path_buf(), kind, content_id, title_id, title_name, version, size, drive, retail })
+}
+
+/// `buf.len()` bytes at `off` of a local or virtual file (FileExt::read_exact_at's errors).
+pub(crate) fn read_exact_at(f: &crate::netfs::Reader, mut buf: &mut [u8], mut off: u64) -> io::Result<()> {
+    while !buf.is_empty() {
+        match f.read_at(off, buf) {
+            Ok(0) => return Err(Error::new(ErrorKind::UnexpectedEof, "failed to fill whole buffer")),
+            Ok(n) => {
+                buf = &mut std::mem::take(&mut buf)[n..];
+                off += n as u64;
+            }
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
 }
 
 fn be32(b: &[u8], at: usize) -> Option<u32> {
@@ -354,11 +391,10 @@ pub fn cnt_file(path: &Path, name: &str) -> Option<Vec<u8>> {
 
 /// `cnt_file` with the size cap as a parameter (`max` bytes).
 pub fn cnt_file_capped(path: &Path, name: &str, max: u32) -> Option<Vec<u8>> {
-    use std::os::unix::fs::FileExt;
-    let f = fs::File::open(path).ok()?;
-    let len = f.metadata().ok()?.len();
+    let f = crate::netfs::open(&path.to_string_lossy()).ok()?;
+    let len = f.size();
     let mut head = [0u8; CNT_LEN];
-    f.read_exact_at(&mut head, 0).ok()?;
+    read_exact_at(&f, &mut head, 0).ok()?;
     if &head[..4] != b"\x7FCNT" {
         return None;
     }
@@ -367,14 +403,14 @@ pub fn cnt_file_capped(path: &Path, name: &str, max: u32) -> Option<Vec<u8>> {
         return None;
     }
     let mut entries = vec![0u8; count as usize * 0x20];
-    f.read_exact_at(&mut entries, table).ok()?;
+    read_exact_at(&f, &mut entries, table).ok()?;
     let read = |e: &[u8], max: u32| -> Option<Vec<u8>> {
         let (offset, length) = (be32(e, 0x10)? as u64, be32(e, 0x14)?);
         if length > max || offset.checked_add(length as u64)? > len {
             return None;
         }
         let mut data = vec![0u8; length as usize];
-        f.read_exact_at(&mut data, offset).ok()?;
+        read_exact_at(&f, &mut data, offset).ok()?;
         Some(data)
     };
     // Known files by their fixed ids, as ps4mount reads them (a same-named decoy entry does not count).
@@ -506,9 +542,61 @@ fn pkg_class(path: &Path, size: u64, mtime: SystemTime) -> Option<PkgClass> {
     }
 }
 
+/// Whether a patch .pkg (or an installed app.pkg) is official (not fake-signed), memoized on disk by (size, mtime) as kind "retail". An I/O error
+/// gives None (not memoized, read again next pass); a package too short or without a PS4 image is false.
+pub fn pkg_retail(path: &Path, size: u64, mtime: SystemTime) -> Option<bool> {
+    let st = crate::memo::stamp(size, mtime);
+    if let Some(r) = crate::memo::get("retail", path, st).and_then(|v| v.as_bool()) {
+        return Some(r);
+    }
+    match read_retail(path, size) {
+        Ok(r) => {
+            crate::memo::put("retail", path, st, r.into());
+            Some(r)
+        }
+        Err(e) => {
+            log!("{}: retail check: {e}", path.display());
+            None
+        }
+    }
+}
+
+/// PS5 (`\x7FFIH`): a non-zero signed byte at offset 5 (installed::retail_header, pkg.rs: debug packages carry 0).
+/// PS4 (`\x7FCNT`): retail when the outer PFS superblock's signature does not hold for the all-zero passcode
+/// (ps5upload-fpkg ps4_pkg.rs `outer_keys`, ported in kraken_mount_pkg::ps4fake::zero_passcode_signed); reads 0x420 + 0x5A0 bytes.
+fn read_retail(path: &Path, len: u64) -> io::Result<bool> {
+    let f = crate::netfs::open(&path.to_string_lossy())?;
+    let mut head = [0u8; 0x420];
+    if len < head.len() as u64 {
+        return Ok(false);
+    }
+    read_exact_at(&f, &mut head, 0)?;
+    if crate::installed::retail_header(&head) {
+        return Ok(true);
+    }
+    if &head[..4] != b"\x7FCNT" {
+        return Ok(false);
+    }
+    let be64 = |at: usize| u64::from_be_bytes(head[at..at + 8].try_into().unwrap());
+    let (flags, at, size) = (be64(0x408), be64(0x410), be64(0x418));
+    // The image table, as ps4_pkg.rs image_place: no image (or a cut file) cannot be judged, so it is not flagged.
+    if be32(&head, 0x400) == Some(0) || size < 0x10000 || at.checked_add(size).map_or(true, |end| end > len) {
+        return Ok(false);
+    }
+    let id = &head[0x40..0x64];
+    let Ok(cid) = std::str::from_utf8(&id[..id.iter().position(|&b| b == 0).unwrap_or(36)]) else { return Ok(false) };
+    let mut sb = [0u8; 0x5A0];
+    read_exact_at(&f, &mut sb, at)?;
+    // No PFS superblock (ps4_pkg.rs PFS_MAGIC, le64 at 8): not a signature that fails, so not flagged.
+    if u64::from_le_bytes(sb[8..16].try_into().unwrap()) != 20_130_315 {
+        return Ok(false);
+    }
+    Ok(!kraken_mount_pkg::ps4fake::zero_passcode_signed(cid, flags, &sb))
+}
+
 /// A PS4 base package that can be fake-installed (ps4fake.rs, design section 2) as a game source, else None: it stays an
 /// install-only package. The eligibility check is `ps4fake::eligible`'s, memoized there; the reason is logged once per
-/// (path, size, mtime, reason). Console-tested on FW 13.60 with one game.
+/// (path, size, mtime, reason).
 fn ps4_pkg(path: &Path, size: u64, mtime: SystemTime, class: &PkgClass) -> Option<Source> {
     static LOGGED_WHY: OnceLock<Mutex<HashSet<(PathBuf, u64, SystemTime, String)>>> = OnceLock::new();
     if class.0 != PkgKind::Base || !ps4(&class.2) {
@@ -549,20 +637,19 @@ fn memo_is_package(path: &Path) -> bool {
 
 /// A package classified from its outer and CNT headers (SMP parse_package); None without an acceptable CNT header.
 fn read_class(path: &Path) -> io::Result<Option<PkgClass>> {
-    use std::os::unix::fs::FileExt;
-    let f = fs::File::open(path)?;
-    let len = f.metadata()?.len();
+    let f = crate::netfs::open(&path.to_string_lossy())?;
+    let len = f.size();
     let mut head = [0u8; CNT_LEN];
     if len < CNT_LEN as u64 {
         return Ok(None);
     }
-    f.read_exact_at(&mut head, 0)?;
+    read_exact_at(&f, &mut head, 0)?;
     let Some((base, delta)) = cnt_offset(&head) else { return Ok(None) };
     if base > len - CNT_LEN as u64 {
         return Ok(None);
     }
     if base != 0 {
-        f.read_exact_at(&mut head, base)?;
+        read_exact_at(&f, &mut head, base)?;
     }
     if &head[..4] != b"\x7FCNT" {
         return Ok(None);
@@ -577,15 +664,14 @@ fn read_class(path: &Path) -> io::Result<Option<PkgClass>> {
 
 /// (param.sfo CATEGORY or "", (name, version)) from the CNT entry table at `base` (SMP read_pkg_sfo):
 /// param.json first, else param.sfo TITLE and APP_VER.
-fn pkg_param_entries(f: &fs::File, len: u64, base: u64, cnt: &[u8]) -> (String, Option<(String, String)>) {
-    use std::os::unix::fs::FileExt;
+fn pkg_param_entries(f: &crate::netfs::Reader, len: u64, base: u64, cnt: &[u8]) -> (String, Option<(String, String)>) {
     let (Some(count), Some(table)) = (be32(cnt, 0x10), be32(cnt, 0x18)) else { return (String::new(), None) };
     let room = len - base;
     if count == 0 || count > 1024 || table as u64 > room || count as u64 > (room - table as u64) / 0x20 {
         return (String::new(), None);
     }
     let mut entries = vec![0u8; count as usize * 0x20];
-    if f.read_exact_at(&mut entries, base + table as u64).is_err() {
+    if read_exact_at(f, &mut entries, base + table as u64).is_err() {
         return (String::new(), None);
     }
     let (mut category, mut sfo, mut json) = (String::new(), None, None);
@@ -596,7 +682,7 @@ fn pkg_param_entries(f: &fs::File, len: u64, base: u64, cnt: &[u8]) -> (String, 
             continue;
         }
         let mut data = vec![0u8; length as usize];
-        if f.read_exact_at(&mut data, base + offset as u64).is_err() {
+        if read_exact_at(f, &mut data, base + offset as u64).is_err() {
             continue;
         }
         if id == 0x1000 {
@@ -984,9 +1070,10 @@ pub fn scan(roots: &[String], exclude: &[String], include: &[String], backports:
                 .filter(|c| c.0 != PkgKind::Base || crate::image::ps4_magic(&path)) {
                 let game = ps4_pkg(&path, metadata.len(), mtime, &class);
                 let (kind, content_id, title_id, title_name, version) = class;
+                let retail = kind == PkgKind::Patch && pkg_retail(&path, metadata.len(), mtime).unwrap_or(false);
                 result.packages.push(Package {
                     drive: crate::storage::drive_of(&path), size: metadata.len(),
-                    path, kind, content_id, title_id, title_name, version,
+                    path, kind, content_id, title_id, title_name, version, retail,
                 });
                 if let Some(src) = game {
                     claim_with(&mut seen, &mut games, &mut result.duplicates, &src.title_id.clone(), rank(src.kind), nested, Some(src),
