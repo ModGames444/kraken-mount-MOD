@@ -83,7 +83,7 @@ pub fn fan_value(v: &str) -> Result<u8, String> {
     }
 }
 /// The LANGS table in ui.html.
-pub const UI_LANGS: &[&str] = &["en", "ru", "zh", "de", "es", "fr", "ja", "pt", "it", "ko", "ar"];
+pub const UI_LANGS: &[&str] = &["en", "ru", "zh", "de", "es", "fr", "ja", "pt", "it", "ko", "ar", "pl"];
 
 impl Settings {
     /// `inject_ampr` for one plain folder title: off when it is in `ampr_off`. zstd and LZ4 folders
@@ -182,7 +182,7 @@ const HELP: &[(&str, &str)] = &[
     ("ui_theme", "web UI theme: \"dark\" or \"light\""),
     ("ui_scheme", "web UI color scheme: \"abyss\", \"ember\", \"moss\", \"cobalt\", \"dusk\", \"rose\", \"sand\", \"volt\" or \"mono\""),
     ("ui_sidebar_collapsed", "true = the web UI sidebar shows icons only"),
-    ("ui_lang", "web UI language: \"\" = the browser's, or en, ru, zh, de, es, fr, ja, pt, it, ko, ar"),
+    ("ui_lang", "web UI language: \"\" = the browser's, or en, ru, zh, de, es, fr, ja, pt, it, ko, ar, pl"),
     ("fan_on", "true = Kraken Mount MOD sets the fan target temperature (/dev/icc_fan; the console's own controller stays on)"),
     ("fan_target", "fan target in degrees C: 50..80 (lower = cooler and louder), or 91 = the console's default"),
     ("fan_scope", "\"games\" = only while a game runs, \"always\" = also in the menu"),

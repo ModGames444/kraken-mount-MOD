@@ -1843,7 +1843,7 @@ var LANGS = {
   en: { name: 'English' }, ru: { name: 'Русский' }, zh: { name: '简体中文', tag: 'zh-Hans' },
   de: { name: 'Deutsch' }, es: { name: 'Español' }, fr: { name: 'Français' }, ja: { name: '日本語' },
   pt: { name: 'Português (Brasil)', tag: 'pt-BR' }, it: { name: 'Italiano' }, ko: { name: '한국어' },
-  ar: { name: 'العربية', rtl: true }
+  ar: { name: 'العربية', rtl: true }, pl: { name: 'Polski' }
 };
 // The choice lives in config.toml as ui_lang ('' = follow the system); bootSettings() applies it.
 function isLang(v) { return typeof v === 'string' && Object.prototype.hasOwnProperty.call(LANGS, v); }
@@ -1954,7 +1954,7 @@ var KINDS = [
 // The grid's filter: Duplicates lists only the copies a library title beat; the others list them too.
 function inFilter(g) {
   if (filter === 'duplicate') return g.status === 'duplicate';
-  // PS4: every CUSA title, whatever its source (folder, image, installed, a .pkg to install).
+  // PS4: every PS4 title (the server's `ps4`), whatever its source (folder, image, installed, a .pkg to install).
   if (filter === 'ps4') return !!g.ps4;
   return filter === 'all' || gameKind(g) === filter;
 }
@@ -4190,7 +4190,7 @@ function unCopies(g, lists) {
     if (r.title_id === g.title_id && r.kind === 'game' && !seen[r.path]) {
       seen[r.path] = 1;
       list.push({ g: { title_id: r.title_id, path: r.path, drive: r.drive, size: r.size, packing: null, image: null,
-        kind: /^CUSA/.test(r.title_id) ? 'ps4pkg' : 'pkg' }, i: 1e6 + i });
+        kind: (r.ps4 == null ? /^CUSA/.test(r.title_id) : r.ps4) ? 'ps4pkg' : 'pkg' }, i: 1e6 + i });
     }
   });
   list.sort(function (a, b) { return unRank(a.g) - unRank(b.g) || a.i - b.i; });

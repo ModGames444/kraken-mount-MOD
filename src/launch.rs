@@ -1000,7 +1000,7 @@ fn kevent_add(kq: i32, k: libc::kevent) -> io::Result<()> {
     Ok(())
 }
 
-fn alive(pid: libc::pid_t) -> bool {
+pub fn alive(pid: libc::pid_t) -> bool {
     unsafe { libc::kill(pid, 0) == 0 || errno() == libc::EPERM }
 }
 

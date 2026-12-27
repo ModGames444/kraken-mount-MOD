@@ -122,7 +122,7 @@ fn copy_appmeta(title_id: &str, src_sce_sys: &Path, dst: &Path) -> io::Result<()
 
 /// SMP update_trophy_metadata: copy npbind.dat and param.json to /system_data/priv/appmeta/<TID> if absent;
 /// an existing one is kept but gets +0444 so the trophy service (other uid) can read it.
-/// A CUSA title (ShadowMountPlus 03d93f8): npbind.dat, nptitle.dat and param.sfo from the sce_sys root, no trophy2/uds dirs.
+/// A PS4 title (ShadowMountPlus 03d93f8): npbind.dat, nptitle.dat and param.sfo from the sce_sys root, no trophy2/uds dirs.
 fn update_trophy_metadata(title_id: &str, src_sce_sys: &Path) -> io::Result<()> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let base = Path::new(TROPHY_BASE).join(title_id);
@@ -326,6 +326,7 @@ pub fn unmount_title(tid: &str) -> io::Result<()> {
     let dst = format!("{SYSTEM_EX_APP}/{tid}");
     let system_top = || mount_source(&dst).ok().flatten().is_some_and(|m| m.from.contains("/user/app/"));
     for _ in 0..4 {
+        crate::install::still_wanted().map_err(err)?;
         if system_top() {
             return Ok(());
         }
@@ -468,6 +469,24 @@ static APP_INST_INIT: OnceLock<()> = OnceLock::new();
 static INSTALL_FN: OnceLock<Result<InstallTitleDir, String>> = OnceLock::new();
 static UNINSTALL_FN: OnceLock<Result<UninstallTitle, String>> = OnceLock::new();
 
+const RESOLVE_LIMIT: Duration = Duration::from_secs(30);
+const TITLE_DIR_LIMIT: Duration = Duration::from_secs(120);
+/// ps4mount's limit for the uninstall.
+const UNINSTALL_LIMIT: Duration = Duration::from_secs(60);
+
+/// The resolved symbol of `cell`, resolved once as a bounded sceAppInstUtil step (the service inits, dlopen and
+/// the kernel lookups run there). A resolution that did not return is an Err, kept by nobody: the late thread
+/// fills `cell`, and no caller ever waits on it.
+fn resolved<F: Copy + Send + Sync + 'static>(
+    cell: &'static OnceLock<Result<F, String>>, resolve: fn() -> Result<F, String>, tid: &str,
+) -> Result<F, String> {
+    if let Some(r) = cell.get() {
+        return r.clone();
+    }
+    crate::install::bounded(crate::install::APPINST, "sceAppInstUtil symbol resolution", tid, RESOLVE_LIMIT,
+        move || cell.get_or_init(resolve).clone())?
+}
+
 fn dlerror_str() -> String {
     let e = unsafe { libc::dlerror() };
     if e.is_null() {
@@ -481,10 +500,7 @@ fn resolve_symbol(nid: &[u8], name: &[u8], label: &str) -> Result<*mut c_void, S
     APP_INST_INIT.get_or_init(|| {
         let rc = unsafe { sceUserServiceInitialize(ptr::null()) };
         log!("sceUserServiceInitialize: {:#x}", rc as u32);
-        let rc = {
-            let _appinst = crate::install::AppInst::lock();
-            unsafe { sceAppInstUtilInitialize() }
-        };
+        let rc = unsafe { sceAppInstUtilInitialize() };
         log!("sceAppInstUtilInitialize: {:#x}", rc as u32);
     });
     let lib = CString::new(APP_INST_UTIL).expect("no NUL");
@@ -537,13 +553,18 @@ fn resolve_uninstall() -> Result<UninstallTitle, String> {
 }
 
 pub fn uninstall(tid: &str) -> io::Result<()> {
-    let f = UNINSTALL_FN.get_or_init(resolve_uninstall).as_ref().map_err(|e| err(e.clone()))?;
+    let f = resolved(&UNINSTALL_FN, resolve_uninstall, tid).map_err(err)?;
     let title_id = CString::new(tid).map_err(|_| err(format!("NUL in {tid}")))?;
-    let rc = {
-        let _appinst = crate::install::AppInst::lock();
-        (unsafe { f(title_id.as_ptr()) }) as u32
-    };
-    invalidate_title_ids();
+    let rc = crate::install::bounded(crate::install::APPINST, "sceAppInstUtilAppUnInstall", tid, UNINSTALL_LIMIT, move || {
+        // It may have waited for another call: after rest mode another copy may own the title.
+        if crate::shutdown::stopping() {
+            return Err("Kraken Mount MOD is stopping or in rest mode; not uninstalled".to_string());
+        }
+        let rc = (unsafe { f(title_id.as_ptr()) }) as u32;
+        // On the call's thread: a late return is read by the next check too.
+        invalidate_title_ids();
+        Ok(rc)
+    }).and_then(|r| r).map_err(err)?;
     if rc == 0 { Ok(()) } else { Err(err(format!("sceAppInstUtilAppUnInstall({tid}): {rc:#x}"))) }
 }
 
@@ -580,14 +601,14 @@ pub fn install_all_unsafe() -> bool {
 
 /// sceAppInstUtilAppInstallTitleDir(tid, "/user/app/", NULL); 0 and 0x80990002 are success.
 pub fn install_title_dir(title_id: &str) -> io::Result<()> {
-    let f = *INSTALL_FN.get_or_init(resolve_install).as_ref().map_err(|e| err(e.clone()))?;
+    let f = resolved(&INSTALL_FN, resolve_install, title_id).map_err(err)?;
     let tid = CString::new(title_id).map_err(|_| err(format!("NUL in {title_id}")))?;
     let base = CString::new(format!("{APP_BASE}/")).expect("no NUL");
-    let rc = {
-        let _appinst = crate::install::AppInst::lock();
-        (unsafe { f(tid.as_ptr(), base.as_ptr(), ptr::null_mut()) }) as u32
-    };
-    invalidate_title_ids();
+    let rc = crate::install::bounded(crate::install::APPINST, "sceAppInstUtilAppInstallTitleDir", title_id, TITLE_DIR_LIMIT, move || {
+        let rc = (unsafe { f(tid.as_ptr(), base.as_ptr(), ptr::null_mut()) }) as u32;
+        invalidate_title_ids();
+        rc
+    }).map_err(err)?;
     if rc == 0 || rc == ALREADY_INSTALLED {
         return Ok(());
     }
@@ -603,30 +624,39 @@ pub fn install_all(title_ids: &[String]) -> io::Result<()> {
     if install_all_unsafe() {
         return Err(err("sceAppInstUtilAppInstallAll is not used below firmware 6.00".into()));
     }
-    let why = INSTALL_FN.get_or_init(resolve_install).as_ref().err().cloned().unwrap_or_default();
-    // Taken before the call so a tile staged meanwhile waits for the next pass.
-    // ponytail: taken even on failure, so a failing call does not repeat (~20 s) every pass.
-    let tile = TILE_STAGED.lock().unwrap().take();
-    let t = std::time::Instant::now();
-    let rc = {
-        let _appinst = crate::install::AppInst::lock();
-        (unsafe { sceAppInstUtilAppInstallAll(ptr::null_mut()) }) as u32
-    };
-    invalidate_title_ids();
-    let ms = t.elapsed().as_millis();
-    let ids: Vec<&str> = title_ids.iter().map(String::as_str).chain(tile.as_ref().map(|_| TILE_ID)).collect();
-    log!("{}: {why}; sceAppInstUtilAppInstallAll: {rc:#x} ({ms} ms)", ids.join(", "));
+    let all = if title_ids.is_empty() { TILE_ID.to_string() } else { title_ids.join(", ") };
+    let why = resolved(&INSTALL_FN, resolve_install, &all).err().unwrap_or_default();
+    // The call takes about 0.7 s per /user/app folder.
+    let folders = fs::read_dir(APP_BASE).map_or(0, |d| d.count()) as u64;
+    let limit = Duration::from_secs(120 + 2 * folders);
+    let title_ids = title_ids.to_vec();
+    // The whole follow-up runs on the call's thread: a return after the limit still logs and marks the tile.
+    let rc = crate::install::bounded(crate::install::APPINST, "sceAppInstUtilAppInstallAll", &all, limit, move || {
+        // Taken before the call so a tile staged meanwhile waits for the next pass.
+        // ponytail: taken even on failure, so a failing call does not repeat (~20 s) every pass.
+        let tile = TILE_STAGED.lock().unwrap().take();
+        let t = std::time::Instant::now();
+        let rc = (unsafe { sceAppInstUtilAppInstallAll(ptr::null_mut()) }) as u32;
+        invalidate_title_ids();
+        let ms = t.elapsed().as_millis();
+        let ids: Vec<&str> = title_ids.iter().map(String::as_str).chain(tile.as_ref().map(|_| TILE_ID)).collect();
+        log!("{}: {why}; sceAppInstUtilAppInstallAll: {rc:#x} ({ms} ms)", ids.join(", "));
+        if rc != 0 {
+            return rc;
+        }
+        if let Some(hash) = tile {
+            match fs::write(TILE_MARKER, format!("{hash}\n")) {
+                Ok(()) => log!("tile {TILE_ID}: registered"),
+                Err(e) => log!("tile {TILE_ID}: registered, but write {TILE_MARKER} failed: {e}"),
+            }
+        }
+        for tid in &title_ids {
+            spawn_snd0info(tid, 200);
+        }
+        rc
+    }).map_err(err)?;
     if rc != 0 {
         return Err(err(format!("sceAppInstUtilAppInstallAll: {rc:#x}")));
-    }
-    if let Some(hash) = tile {
-        match fs::write(TILE_MARKER, format!("{hash}\n")) {
-            Ok(()) => log!("tile {TILE_ID}: registered"),
-            Err(e) => log!("tile {TILE_ID}: registered, but write {TILE_MARKER} failed: {e}"),
-        }
-    }
-    for tid in title_ids {
-        spawn_snd0info(tid, 200);
     }
     Ok(())
 }
@@ -653,7 +683,7 @@ fn register_inner(title_id: &str, app0: &Path, sce_sys: &Path, backport: Option<
     ctx(copy_appmeta(title_id, sce_sys, &appmeta), || format!("appmeta -> {}", appmeta.display()))?;
     ctx(update_trophy_metadata(title_id, sce_sys), || "trophy metadata".into())?;
     mount_inner(title_id, app0, backport, false)?;
-    if INSTALL_FN.get_or_init(resolve_install).is_err() {
+    if resolved(&INSTALL_FN, resolve_install, title_id).is_err() {
         return Ok(false);
     }
     install_title_dir(title_id)?;
@@ -1159,7 +1189,11 @@ fn ensure_tile(port: u16) -> io::Result<String> {
         log!("tile {TILE_ID}: not in {APP_DB}; registering it");
     }
     ctx(fs::write(TILE_MARKER, "pending\n"), || format!("write {TILE_MARKER}"))?;
-    if INSTALL_FN.get_or_init(resolve_install).is_err() {
+    if let Err(e) = resolved(&INSTALL_FN, resolve_install, TILE_ID) {
+        // No InstallAll there: the pending marker makes the next start try again.
+        if install_all_unsafe() {
+            return Err(err(e));
+        }
         *TILE_STAGED.lock().unwrap() = Some(hash);
         return Ok(format!("staged for the next sceAppInstUtilAppInstallAll, wrote {written:?}"));
     }

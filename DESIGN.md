@@ -33,14 +33,14 @@ ps4mount's own output. `src/ps4fake.rs` calls it (PS4 fake install, below); `sfo
   inside it (sorted). From then on it is a
   **Folder** source (`Source.path` = that folder in the mount, `Source.image` = the image file,
   `Source.size` = the image size, `drive` = the image's drive).
-- **PS4 title** (`CUSA` id, `scan::ps4`; folders and images SMP's way): a folder with `eboot.bin` + `sce_sys/param.sfo`, or an image holding one (Images). A PS4 base `.pkg` is a **PS4 fake install** source when it passes the checks below,
+- **PS4 title** (`scan::ps4`: a `CUSA` id always, a `PPSA` id never; any other id when the title's source is named by its `param.sfo` because no `param.json` gives a title id, is a `\x7FCNT` base package, or is an install whose `app.pkg` starts with `\x7FCNT`. The scan learns it from each pass's games (`learn_ps4`; a source it cannot read keeps what was known); before a title's first scan of a run the `.done` stamp's `"ps4"` answers, and unknown is PS5. Folders and images SMP's way): a folder with `eboot.bin` + `sce_sys/param.sfo`, or an image holding one (Images). A PS4 base `.pkg` is a **PS4 fake install** source when it passes the checks below,
   else an install-only Install tab row (kind `game`). Kraken never mounts a PS4 PFS or LVD itself (it fails, and one option set panics the kernel);
   the Files tab can unpack a `.pkg` into a folder (`Fs::Ps4Pkg`, `image::ps4_magic`). Title id, name and version come from `param.sfo` (`scan::parse_sfo`:
   TITLE_ID, TITLE, APP_VER). `scan::parse_game` takes bytes by `\0PSF` magic, else `param.json`; `scan::read_game` reads a game folder: when
   `param.json` gives no valid titleId (a PS4 pkg's `sce_sys/param.json` holds only `gameIntent`) and a `param.sfo` exists,
   the sfo decides. A PS4 title has no ampr-emu-ng, no dlc_emu/pgo_stub, no fakelib overlay, no NSFS redirects, no snd0info. Its patch and
   DLC `.pkg` files go to the Install tab (the console installer; Kraken never unpacks a patch). A PS4 patch needs the base installed: on a title only registered by Kraken the installer fails with 0x80020002, so it is refused as for PS5. A folder registers and launches (trophies of a PS4 folder fail with 0x80551618); install, patch and DLC go through the installer.
-- **PS4 fake install** (`Kind::Ps4Pkg`, rank 1 like `Kind::Pkg`, port of ps4mount; source = the `.pkg`): a PS4 base `.pkg` (`\x7FCNT`, `PkgKind::Base`, `CUSA` id) in a scan
+- **PS4 fake install** (`Kind::Ps4Pkg`, rank 1 like `Kind::Pkg`, port of ps4mount; source = the `.pkg`): a PS4 base `.pkg` (`\x7FCNT`, `PkgKind::Base`, any title id but `PPSA`; ps4mount takes `CUSA` only) in a scan
   root whose `ps4fake::eligible` holds: header parses and `pkg_size` equals the file length (a cut copy never registers), `param.sfo` ids pass
   `kraken_mount_pkg::ps4fake::sfo_check` (TITLE_ID, CONTENT_ID, APP_VER, VERSION shaped and equal to the header's; ps4mount: a damaged sfo has
   powered a console off), `license.dat` decrypts to 0x400 bytes (retail packages fail by the same key test), `playgo-chunk.dat` builds `app.xml`/`pfs.pbm` and the `param.sfo` CATEGORY starts with `gd` (`ps4fake::read`).
@@ -132,7 +132,7 @@ ps4mount's own output. `src/ps4fake.rs` calls it (PS4 fake install, below); `sfo
   and an image that loses its title to a later source is released.
 - Eject: the image mounts whose image is on the drive are released (`release_tree`) before the IPMI eject; so are the PS4 fake installs whose package is on it or whose hold link does not read (`ps4fake::release_all`, never forced; an unreadable mount table counts as one left, so eject refuses).
 - `/app0` of an image game is read-only (writes fail with EROFS), as in SMP's default `read_only`.
-  `fix_access` skips the image tree (chmod cannot succeed there). Web: `"image"` in a game's JSON (`ps4: bool` for a CUSA title), the
+  `fix_access` skips the image tree (chmod cannot succeed there). Web: `"image"` in a game's JSON (`ps4: bool`, `scan::ps4`), the
   badge is the image's extension (`EXFAT`, `FFPKG`, `FFPFS`, `FFPFSC`), its pills start on the card's second
   row. The library's Images chip (before Duplicates) lists the image games (every chip but All shows only
   while it has games); the other kind chips leave them out. The game sheet's Path, Hide and Delete name the image file.
@@ -240,7 +240,7 @@ A flat TOML subset: `key = value` with strings, `true`/`false`, integers and arr
 | `ui_theme` | "dark" | web UI theme: `dark` or `light` |
 | `ui_scheme` | "abyss" | web UI color scheme: `abyss`, `ember`, `moss`, `cobalt`, `dusk`, `rose`, `sand`, `volt` or `mono` (the last six ported from ps5-dump-forge); Settings shows each as a dot of its accent |
 | `ui_sidebar_collapsed` | false | the web UI sidebar shows icons only |
-| `ui_lang` | "" | web UI language: `""` = the browser's, or `en`, `ru`, `zh`, `de`, `es`, `fr`, `ja`, `pt`, `it`, `ko`, `ar` |
+| `ui_lang` | "" | web UI language: `""` = the browser's, or `en`, `ru`, `zh`, `de`, `es`, `fr`, `ja`, `pt`, `it`, `ko`, `ar`, `pl` |
 | `fan_on` | false | Kraken Mount MOD sets the fan target temperature (`/dev/icc_fan` byte 5; the console's controller stays on). Off: no fan thread |
 | `fan_target` | 75 (Quiet) | fan target in °C: 50..80 (lower = cooler, louder), or 91 = the console's default |
 | `fan_scope` | "games" | `games`: only while a game runs (a title in `running`); `always`: also in the menu |
@@ -352,7 +352,7 @@ until the manifest changes). Toasts follow the console language, not `ui_lang`.
   recomposed (`refresh_fakelib`, which then rewrites `.done` with its own mtime), no extraction or re-registration. `fakelib/` is not in the AMPR index.
 - A folder game's cache is only `fakelib/`, `.ampr`, `.built`, `.done`: nothing of the game is copied.
 - Fresh when `.done` exists, its JSON stamp equals the expected one
-  (`{"v":3,"kind","source","size","backport","fakelib"}`; extra keys of an older stamp are ignored), and every input's
+  (`{"v":3,"kind","source","size","backport","fakelib"}`, plus `"ps4":true` only for a PS4 title without the `CUSA` prefix, so every other stamp is unchanged; a stamp and a title that disagree on `"ps4"` are Stale, checked before Moved, so a title's cache built as PS5 is rebuilt and registered again once; extra keys of an older stamp are ignored), and every input's
   mtime is older than `.done`'s mtime. Inputs: FPKG = the .pkg, backport dir (recursive);
   folder = `eboot.bin`, `sce_sys/param.json`, its lib dir and files, plus the game's `fakelib/` when it is
   merged under a backport's (not the folder itself: the game writes there). Otherwise rebuilt. A pkg's `.done` also carries `pkg_id` (FNV-1a 64 of the size,
@@ -542,7 +542,7 @@ and only a pass puts them back).
 Running game: while `launch::watch` reports a live session (`running`), the loop does no
 scan/build/register/purge (a game starting mid-scan stops the scan before the next title);
 rescan/rebuild/purge requests stay queued and run after the game exits (2 s poll).
-A running homebrew (`scan::homebrew`: a valid title id not `CUSA*`/`PPSA*`, as SMP 1.7beta6) does not pause the loop
+A running homebrew (`scan::homebrew`: a valid title id that is neither `PPSA*` nor a PS4 title (`scan::ps4`), as SMP 1.7beta6) does not pause the loop
 (`State::game_running` = `running` minus homebrew; `State::paused` stays any session): a launcher like Playden gets its
 new games on the home screen while it runs. Its own title is skipped by `process` (no check, build, register or
 remount; a forced rebuild waits), purge waits for `paused` (it would empty the mounted cache) and asks it again, with `shutdown::stopping`, before each
@@ -601,7 +601,7 @@ for it even with no game staged (not while a game runs), and `tile.ok` gets its 
 (a failed call leaves it `pending`, retried at the next start). The tile registers again whenever
 `tile.ok` lacks its param.json hash, a tile file changed, or app.db's `tbl_contentinfo` has no `KRKN00001`
 row (`SELECT COUNT(*)`; an unreadable app.db trusts `tile.ok`).
-PS4 title (SMP 03d93f8): the appmeta files for a `CUSA` id are written as SMP does; `register::staged` and
+PS4 title (SMP 03d93f8): the appmeta files for a PS4 title (`scan::ps4`) are written as SMP does; `register::staged` and
 `register::is_ours` accept `sce_sys/param.sfo` where a PS5 title has `param.json`. No `snd0info` row is written for it.
 A PS4 fake install registers through the same `install_all` and writes no app.db row itself;
 below FW 6.00 (`register::install_all_unsafe`, `kernel_get_fw_version` read once and logged as `register: firmware
@@ -637,8 +637,8 @@ Title stacks at `/system_ex/app/<TID>` (SMP `inspect_title_stack`, `unmount_cont
 - One lock (`lock_stacks`) is held across every unmount + mount of a stack (register, mount, remount,
   `mount_over_install`, `drop_cache_layer`, `unmount_title`, the start-up reset, main's `drop_old_mount`) and by
   the launch watcher around its writable-`/app0` nullfs of `/system_ex/app/<TID>`, so that mount never lands in
-  the gap. Order: after the scan's `work` lock; nothing else is taken under it (not `APP_DB_LOCK`, not
-  AppInstUtil: `register` releases it before the install call). Never held across a sleep or a pass.
+  the gap. Order: after the scan's `work` lock; nothing else is taken under it (not `APP_DB_LOCK`, no
+  sceAppInstUtil step: `register` releases it before the install call). Never held across a sleep or a pass.
   The source checks and the mkdir (`prepare_nullfs`: is_dir, eboot, same inode) and the backport-active check
   run before it, so slow USB I/O is not done under it. Under it, after `shutdown::stopping()`, nothing is
   mounted (Err `<TID>: Kraken Mount MOD is stopping; not mounted`).
@@ -803,7 +803,7 @@ once the namespace is gone (SMP `prepare_session_locked` reclaims such slots).
 A failed mount-table read is never taken as a gone namespace (EIO, kept).
 
 ## Installed games (`src/installed.rs`)
-PS4 titles (`CUSA`): name and version fall back to `/user/appmeta/<TID>/param.sfo`, then `/system_data/priv/appmeta/<TID>/param.sfo`, when `param.json` is missing.
+PS4 titles: name and version fall back to `/user/appmeta/<TID>/param.sfo`, then `/system_data/priv/appmeta/<TID>/param.sfo`, when `param.json` is missing.
 Last, the clear `param.sfo` entry of the install's own `app.pkg` (`scan::cnt_file`; its `TITLE_ID` must be the title id):
 32 PS4 games installed on extended storage (FW 13.60, issue #160) had none of the appmeta files above. `GET /icon` and
 `GET /pic` read their images from that `app.pkg` the same way.
@@ -855,20 +855,33 @@ note says `can't read the authid (not swapped)` and the ShellCore retry is skipp
 retried 3x). The native codes and credential failures come back as a note, logged `install <name>: <url>: <note>`.
 Status, addcont status and cancel run under the same swap. ponytail: the swap is process-wide (`getpid()`): while
 it is held (every 500 ms status poll, every DLC check), the web, scan and launch-watcher threads make their
-syscalls (nmount, unmount, app.db writes) with the SYSTEM authid, all caps and attrs 0x80; not seen to matter. One pthread mutex covers every sceAppInstUtil call of
-the payload: installer.c takes it itself, register.rs through `install::AppInst::lock()` around its Initialize,
-AppUnInstall, AppInstallTitleDir and AppInstallAll (not reentrant; an InstallAll holds status polls for its time).
+syscalls (nmount, unmount, app.db writes) with the SYSTEM authid, all caps and attrs 0x80; not seen to matter.
+Every sceAppInstUtil call of the payload is a bounded step (`install::bounded`, key `APPINST`): it runs on its own
+thread with owned arguments, and the caller waits for the result at most a limit: symbol resolution (service inits,
+dlopen, kernel_dynlib_*) 30 s, AppInstallTitleDir 120 s, AppUnInstall 60 s, AppInstallAll 120 s + 2 s per `/user/app`
+folder, InstallByPackage 120 s (Cancel ends the wait at once), status, addcont status and cancel 30 s. One step per key
+at a time: a running one is waited for, 600 s at most (an InstallAll holds status polls for its time). Once its caller gave up on it
+(`<id>: <step> did not return in <n> s; left running, ...`), every later step of the key fails at once with `<step>:
+<other step> is still running` until it returns. The late thread does its own follow-up: the title id cache is
+dropped, an InstallAll logs its line, writes `tile.ok` and starts the snd0info threads, and a fresh base accepted late
+is cancelled natively; a removal of several parts asks `still_wanted` before it uninstalls or deletes. installer.c
+keeps a pthread mutex for its static buffers, only ever tried: a held one returns 0x80020010. A call that never
+returns inside installer.c leaves the process with the swapped credentials; no other swap can start meanwhile.
+`remove_entry` (under `prepare_base`, which holds `work`) runs its other parts as bounded steps too (app.db check and
+unmount 30 s, PS4 fake-install removal 150 s): the job ends failed with the step's name and a marker it wrote is
+removed. A pass whose install call did not return fails its staged titles (retried after `RETRY_FAILED`); a late
+success is read by a later pass's registered check.
 Progress: bytes served / `.pkg` size (phase `download`), then `sceAppInstUtilGet[Patch]InstallStatus` every 500 ms
 (phase `install`). Done (SMP rules): an error code or status `error` fails, an empty status fails (`no status`);
 `none` = a DLC with its installed record, or a patch after a full download seen by a poll or every byte served (a
 small patch can retire between polls), still only with its base playable/completed and its installed
 `app.pkg`/`patch.pkg` stamp changed, else wait (30 s start timeout); a status rc before the first successful
 status poll also waits (the 30 s start timeout, error `the installer showed no task for <cid> in 30 s (status rc
-0x...)`), after it a status rc fails the job; a task 0 for a non-fresh kind
+0x...)`), after it a status rc fails the job (one not asked because an earlier step still runs fails it at once); a task 0 for a non-fresh kind
 waits until the shared terminal record changes; `completed`, or `playable` with downloaded >= total (no native
 total: every byte served, base only); a DLC only once `addcont_installed` (rc 0x80E90004 = not yet). No request,
 byte served, or change of the native status/downloaded for 900 s fails the job (`the installer asked for no
-byte and showed no progress in 900 s`).
+byte and showed no progress in 900 s`; rest mode and its wake grace do not count).
 Success: marker removed (base), the source deleted when `install_delete_source` is on, scan woken. Cancel or
 failure: serving stops, `cancel_native` (sceAppInstUtilCancelInstall) only for a fresh base install with no console copy (task type 0,
 kind `game`: the call addresses the base application, SMP), the marker stays, the result (`cancelled` or the error
@@ -1165,14 +1178,14 @@ pub fn excluded(path: &std::path::Path, exclude: &[String], include: &[String]) 
 pub fn still_written(paths: &[std::path::PathBuf], wait: u64) -> Option<u64>; // age in s of the youngest max(mtime, ctime) under wait; None = stable
 pub fn source_in_flight(origin: &std::path::Path, wait: u64) -> bool; // the scan's in-flight check of one source (fast start)
 pub fn read_source(path: &std::path::Path) -> Option<Source>; // one path read as the scan does (pkg memo), backport None; None = not a readable game or a patch/DLC .pkg (the hidden list)
-pub fn ps4(t: &str) -> bool;                              // CUSA prefix
+pub fn ps4(t: &str) -> bool;                              // CUSA: true, PPSA: false; else learn_ps4's verdict from the last scan, else cache::stamp_ps4; unknown = false
 pub fn parse_sfo(data: &[u8]) -> std::io::Result<(String, String, String)>;  // param.sfo: (title_id, title_name, version)
 pub fn parse_game(data: &[u8]) -> std::io::Result<(String, String, String)>; // by \0PSF magic: parse_sfo, else parse_param
 pub fn read_game(dir: &std::path::Path) -> std::io::Result<(String, String, String)>; // game folder: param.json, the sfo when it has no valid titleId
 // image.rs: pub fn ps4_magic(path) -> bool (`\x7FCNT` .pkg); enum Fs::Ps4Pkg only for Files unpack, never mounted
 pub fn parse_param(json: &[u8]) -> std::io::Result<(String, String, String)>; // (title_id, title_name, version); name: see below
 pub fn valid_tid(t: &str) -> bool;
-pub fn homebrew(t: &str) -> bool;                          // valid_tid and not CUSA/PPSA: running, it does not pause the scan loop
+pub fn homebrew(t: &str) -> bool;                          // valid_tid, not PPSA and not ps4: running, it does not pause the scan loop
 
 // cache.rs
 pub const CACHES: &str = "/data/krakenmount/caches";
@@ -1196,6 +1209,7 @@ pub fn purge(keep: &[String], stop: &dyn Fn() -> bool) -> std::io::Result<bool>;
 pub fn fix_access(src: &Source);                                    // add missing read/exec bits, see Cache "Access"
 pub fn stamp_kind(tid: &str) -> Option<String>;                     // the .done "kind" (pkg|folder|installed|ps4pkg; consts STAMP_PKG/STAMP_INSTALLED/STAMP_PS4PKG); None without a cache
 pub fn stamp_backport(tid: &str) -> Option<String>;                 // the .done "backport"; None without a cache or backport
+pub fn stamp_ps4(tid: &str) -> bool;                                // the .done "ps4": built as a PS4 title without the CUSA prefix
 pub fn ng_dropped(tid: &str) -> bool;                               // .ampr "ampr" is "drop": installed, ampr_installed off
 
 // register.rs
@@ -1259,10 +1273,12 @@ pub fn files::uses(prefix: &str) -> bool;                          // the runnin
 pub fn scan::package_at(path: &str) -> Option<scan::Package>;      // any .pkg, local or virtual
 
 // install.rs (see Install)
-pub struct AppInst(());  impl AppInst { pub fn lock() -> AppInst; } // the payload's sceAppInstUtil lock (RAII); not reentrant
+pub const APPINST: &str;                                            // the key every sceAppInstUtil step shares
+pub fn bounded<T>(key, step, tid, limit, f) -> Result<T, String>;   // a native step on its own thread, waited for at most limit; one per key
+pub fn bounded_late<T>(key, step, tid, limit, stop, f, late) -> Result<T, String>; // with an early stop and a taker of a late result
+pub fn still_wanted() -> Result<(), String>;                        // on a step's thread: Err once its caller gave up on it
 pub fn ejecting(path: &std::path::Path) -> bool;                    // path is under the drive an eject is releasing (files:: refuses it, 409)
 pub struct Native { pub status: String, pub downloaded: u64, pub total: u64, pub error: i32 }
-pub fn submit(url: &str, name: &str) -> Result<(String /* content id */, u8 /* task type */), u32>;
 pub fn status(content_id: &str, patch: bool) -> Result<Native, i32>;
 pub fn addcont_installed(content_id: &str) -> Result<bool, i32>;    // state 4
 pub fn cancel_native(content_id: &str) -> i32;                      // fresh base installs only
@@ -1277,9 +1293,9 @@ pub fn cancel() -> bool;                                            // false whe
 pub fn snapshot() -> (Option<Job>, Vec<Job>, Vec<(String, String)> /* last result per id */);
 pub fn busy_tid() -> Option<String>;                                // the running fresh base install's title id
 pub fn active() -> bool;                                            // an install runs or is queued
-pub fn appinst_busy() -> bool;                                      // a long sceAppInstUtil call (AppInst holder or submit) runs or waits
+pub fn appinst_busy() -> bool;                                      // a sceAppInstUtil step runs (or one given up on has not returned)
 pub fn serve_conn(conn: std::net::TcpStream, head: &str);           // a loopback GET|HEAD /pkg/... from web.rs
-// ps5/installer.c: km_appinst_begin/end, km_pkg_install, km_pkg_status, km_addcont_installed, km_pkg_cancel
+// ps5/installer.c: km_pkg_install, km_pkg_status, km_addcont_installed, km_pkg_cancel
 
 // main.rs (shared version compare, used by cache.rs for ampr-emu-ng identities)
 pub(crate) fn parse_version(v: &str) -> Option<(u32, u32, u32)>; // "X.Y.Z", leading "v" allowed
@@ -1302,7 +1318,7 @@ pub fn install(version: &str, paused: &dyn Fn() -> bool, pass_idle: &dyn Fn() ->
 pub fn send_to_elfldr(b: &[u8]) -> Result<(), (u16, String)>; // an ELF to 127.0.0.1:9021; 503 elfldr silent, 502 send failed (also the stage 2 handover)
 
 // shutdown.rs (see Shutdown)
-pub static STOPPING: AtomicBool; pub fn stopping() -> bool; // set by release_all (or sleeping): the scan loop stops
+pub static STOPPING: AtomicBool; pub fn stopping() -> bool; // set by release_all (or sleeping, or web::rest_closed): the scan loop stops
 pub fn sleeping() -> bool;                       // rest mode, to the end of the wake grace
 pub fn spawn(state: Arc<State>);                 // the SceSystemStateMgrInfo watch thread
 pub fn release_all(state: &State);               // title stacks, then images; also /api/quit body "shutdown"
@@ -1349,6 +1365,9 @@ pub fn restore_on_stop(s: &Settings);           // before exit: fan_restore_stop
 // net.rs (blocking GET over sceHttp/sceSsl, 4 pinned root CAs; Err on non-200, sce error or > max bytes)
 pub fn https_get(url: &str, max: usize) -> std::io::Result<Vec<u8>>;
 
+// web.rs
+pub fn rest_closed() -> bool;                    // the ports closed for rest mode are not bound again yet (part of stopping())
+pub fn rest_changed();                           // shutdown.rs: `sleeping()` changed, the accept thread closes or binds the listeners
 // web.rs (shared with install.rs: the source delete of install_delete_source)
 pub(crate) fn safe_delete_source(src: &scan::Source, roots: &[String]) -> Result<(), &'static str>; // inside a scan root, no symlink, the kind's file; Err: the reason
 ```
@@ -1361,9 +1380,15 @@ and the installer's `/pkg` URL keep working; LAN hosts get a refused connection)
 listener can coexist with SO_REUSEADDR). The ShadowMount+ API on 127.0.0.1:10101 is not affected. The home-screen
 tile opens `http://127.0.0.1:8097/` (register.rs), so it works with both. A remote user who sets `loopback` locks
 themselves out: the Settings hint says so; the way back is the console's own browser (the tile).
-One thread accepts on both ports (poll on 8097 and 10101); each connection gets a short-lived thread with a 512 KiB stack.
-Rest mode can close the listening socket: on an accept error (or a poll error/hang-up with nothing to accept) the server
-binds port 8097 again every second; port 10101 waits meanwhile.
+One thread accepts on both ports (poll on 8097, 10101 and a wake-up pipe); each connection gets a short-lived thread with a 512 KiB stack.
+Rest mode: `shutdown::sleep` calls `rest_changed()` before anything else and the accept thread closes both listeners (as SMP
+stops its HTTP daemon); accepted connections end on their own. Both are bound again once `shutdown::sleeping()` is false
+(the end of the wake grace); until then an install's `/pkg` URL refuses new connections. On any other accept error (or a poll
+error/hang-up with nothing to accept) the server binds port 8097 again every second; port 10101 waits meanwhile.
+After rest mode `shutdown::stopping()` stays true until port 8097 is bound again (`rest_closed`), so two copies never scan at once.
+While the ports are closed for it `/data/krakenmount/rest.pid` holds this copy's pid: a newer copy that finds it alive waits (`take_port`, 30 s at
+most) until the port is bound again, then asks it to quit as usual. An uninstall asks `stopping()` right before the native call.
+Both cases follow the same rules:
 If a newer copy took the port meanwhile (it answers on 127.0.0.1:8097, or the bind says in use), this copy quits unless a game runs (then it keeps retrying the bind every
 second). An install running or queued does not keep it: its `/pkg` URL is on port 8097, which the other copy now
 answers, and two copies would scan at once. The install fails and its marker means not installed. `/api/quit` and
@@ -1525,7 +1550,7 @@ answers, and two copies would scan at once. The install fails and its marker mea
   and on 127.0.0.1:10101 (ShadowMount+'s default API port), so clients on the console that only know ShadowMount+
   (Playden, RecompStore) reach it (#126). Loopback only on purpose (ShadowMount+ binds 0.0.0.0): ps5upload on a PC
   probes 10101 and would see both mounters running. Port 10101 answers only `/api/v1/` (anything else: the unknown-route 404 below);
-  while ShadowMount+ still holds it, Kraken Mount MOD binds it again every 2 s, and again after an accept error.
+  while ShadowMount+ still holds it, Kraken Mount MOD binds it again every 2 s, and again after an accept error; closed in rest mode as port 8097.
   Body: one JSON object (empty or whitespace = `{}`; anything else 400). Answer: JSON, HTTP 200 with `status: 0`,
   else `{status: <FreeBSD errno>, error}` with HTTP 400 (EINVAL), 404 (ENOENT; also an unknown route), 409
   (EBUSY, EPERM, EINVAL), 500 (a config save error's errno) or 501 (ENOTSUP). Routes (SMP meaning -> Kraken Mount MOD):
@@ -1570,14 +1595,14 @@ answers, and two copies would scan at once. The install fails and its marker mea
   (see Install). Job = `{id, title_id, name, kind: "game"|"update"|"patch"|"dlc", done_bytes, total_bytes,
   phase: "wait"|"download"|"install", error}` (`error` is always null, reserved: a job's error is in `results`); `results` = the last result per source path: `done`, `cancelled` or
   the error text. Row = `{id (= path), path, title_id, name, version, kind: "game"|"patch"|"dlc", size, drive,
-  installed_version|null, retail, pkg_retail}` (`retail`: the installed copy is retail, PS4 by the `scan::pkg_retail`
+  installed_version|null, retail, pkg_retail, ps4}` (`retail`: the installed copy is retail, PS4 by the `scan::pkg_retail`
   signature check; `pkg_retail`: the package is an official patch). `installable` = patch/DLC packages of the last scan not installed yet; `kept` =
   `.pkg` duplicates of an installed title (kind `game`) plus patch/DLC packages already installed. A patch is
   installed when the installed copy's appmeta version is not older than the patch's (a patch with no version stays
   installable; `/user/patch/<TID>` is not read, ponytail); a DLC when `sceAppInstUtilGetAddcontInstalledStatus`
   says state 4, remembered for 60 s or until the job records a new result (each call swaps the process
-  credentials); while a long sceAppInstUtil call runs or waits (`install::appinst_busy`: an `AppInst` holder such
-  as InstallAll, or `submit`) the remembered answer is reused with no native call. ponytail: a check, not a
+  credentials); while a sceAppInstUtil step runs (`install::appinst_busy`: InstallAll, a submit, a status poll, or one
+  that never returned) the remembered answer is reused with no native call. ponytail: a check, not a
   try-lock; a long call that starts right after the check still blocks that request. The UI polls it with `/api/state` (2 s) while the Install screen is open or an install runs. The Install screen has four tabs, each with its count: Running (`current` plus the queue; the queue is listed above the After install switch, `install_delete_source`, also in Settings), Patches and DLC (`installable` by kind) and Installed (`kept`). The `current` job's card is pinned above every tab while it runs. In each list the running and queued rows come first; two or more rows of one title id fold into a stack (its count, opened by a press; a stack holding a running or queued row opens by itself). It opens on Running.
 - `POST /api/install`, body = the path of a library or duplicate `.pkg` game (the duplicate of an installed title is
   its Update) or of a patch/DLC package -> 204 queued; 404 not in the last scan; 400 empty body, a non-pkg source, a

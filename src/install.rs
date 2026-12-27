@@ -1,5 +1,5 @@
 //! Installs packages through the console installer (Install tab; DESIGN.md "Install").
-//! Native layer: `ps5/installer.c`, one lock for every sceAppInstUtil call, shared via `AppInst`.
+//! Native layer: `ps5/installer.c`. Every sceAppInstUtil call of the payload is a `bounded` step under the `APPINST` key.
 
 use std::collections::VecDeque;
 use std::ffi::{c_char, c_int, CStr, CString};
@@ -8,7 +8,7 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -16,8 +16,6 @@ use crate::scan::{self, Kind, PkgKind, Source};
 use crate::web::State;
 
 extern "C" {
-    fn km_appinst_begin();
-    fn km_appinst_end();
     fn km_pkg_install(url: *const c_char, name: *const c_char, content_id: *mut c_char,
         task_type: *mut c_int, code: *mut u32, note: *mut c_char, note_len: usize) -> c_int;
     fn km_pkg_status(content_id: *const c_char, patch: c_int, status: *mut c_char,
@@ -29,32 +27,135 @@ extern "C" {
 /// SCE kernel EINVAL: a string with a NUL never reaches the installer.
 const BAD_ARG: u32 = 0x8002_0016;
 
-/// Holds the AppInstUtil lock (installer.c) while alive. Not reentrant: no `km_*` wrapper below
-/// may be called while holding one.
-pub struct AppInst(());
+/// The key every sceAppInstUtil step shares: one at a time in the whole payload.
+pub const APPINST: &str = "sceAppInstUtil";
+/// No SCE code: what `status`, `addcont_installed` and `cancel_native` return for a step that could not run or did not return.
+const STUCK: i32 = -1;
+const STATUS_LIMIT: Duration = Duration::from_secs(30);
+/// The wait for other steps of the key, apart from the step's own limit: above a long InstallAll.
+const QUEUE_LIMIT: Duration = Duration::from_secs(600);
+/// InstallByPackage only takes the URL.
+const SUBMIT_LIMIT: Duration = Duration::from_secs(120);
 
-/// Threads in or waiting for a long sceAppInstUtil call (an AppInst holder or `submit`).
-static LONG: AtomicUsize = AtomicUsize::new(0);
+/// A native step that runs: `left` once its caller gave up on it.
+struct Slot {
+    id: u64,
+    key: &'static str,
+    step: &'static str,
+    left: bool,
+}
 
-impl AppInst {
-    pub fn lock() -> AppInst {
-        LONG.fetch_add(1, Ordering::SeqCst);
-        unsafe { km_appinst_begin() };
-        AppInst(())
+static SLOTS: Mutex<Vec<Slot>> = Mutex::new(Vec::new());
+static SLOT_CHANGED: Condvar = Condvar::new();
+
+thread_local! {
+    /// The `Slot` id of the step this thread runs.
+    static STEP: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+fn slots() -> MutexGuard<'static, Vec<Slot>> {
+    SLOTS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// On a `bounded` step's thread: Err once its caller gave up on it. A step of several parts asks before each
+/// one that removes something: the title may have been set up again since.
+pub fn still_wanted() -> Result<(), String> {
+    wanted(&slots())
+}
+
+fn wanted(s: &[Slot]) -> Result<(), String> {
+    match STEP.with(|x| x.get()) {
+        Some(id) if s.iter().any(|x| x.id == id && x.left) => Err("given up on meanwhile; nothing more is removed".into()),
+        _ => Ok(()),
     }
 }
 
-impl Drop for AppInst {
-    fn drop(&mut self) {
-        unsafe { km_appinst_end() };
-        LONG.fetch_sub(1, Ordering::SeqCst);
-    }
-}
-
-/// Whether a long sceAppInstUtil call runs or waits (a web handler then skips its native call).
-/// ponytail: a check, not a try-lock; a call starting right after it still blocks that request.
+/// Whether a sceAppInstUtil step runs (a web handler then skips its native call).
+/// ponytail: a check, not a try-lock; a step starting right after it still holds that request for its time.
 pub fn appinst_busy() -> bool {
-    LONG.load(Ordering::SeqCst) > 0
+    slots().iter().any(|s| s.key == APPINST)
+}
+
+/// `bounded_late` with no stop and nothing to do for a late result.
+pub fn bounded<T: Send + 'static>(key: &'static str, step: &'static str, tid: &str, limit: Duration,
+    f: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
+    bounded_late(key, step, tid, limit, &|| false, f, |_| {})
+}
+
+/// Runs the native step `f` on its own thread and waits at most `limit` for it (less when `stop` turns true).
+/// One step per `key` at a time: a running one is waited for (its caller's limit bounds that), one its caller gave
+/// up on fails the next at once. Giving up: Err naming the step, logged once with `tid`; the thread goes on alone
+/// with what it owns, hands a late result to `late` and frees the key at its end.
+// shortcut: one thread per step (two a second while an install polls its status), a kept worker thread if that costs.
+pub fn bounded_late<T: Send + 'static>(key: &'static str, step: &'static str, tid: &str, limit: Duration,
+    stop: &dyn Fn() -> bool, f: impl FnOnce() -> T + Send + 'static, late: impl FnOnce(T) + Send + 'static)
+    -> Result<T, String> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    {
+        let (mut s, queued) = (slots(), Instant::now());
+        loop {
+            // Asked while waiting too: this step may be cancelled, or part of one given up on meanwhile.
+            wanted(&s)?;
+            if stop() {
+                return Err(format!("{step}: stopped before it ran"));
+            }
+            match s.iter().find(|x| x.key == key) {
+                None => break,
+                Some(x) if x.left || queued.elapsed() >= QUEUE_LIMIT => return Err(format!("{step}: {} is still running", x.step)),
+                Some(_) => s = SLOT_CHANGED.wait_timeout(s, Duration::from_millis(200)).unwrap_or_else(|e| e.into_inner()).0,
+            }
+        }
+        s.push(Slot { id, key, step, left: false });
+    }
+    let free = move || {
+        slots().retain(|x| x.id != id);
+        SLOT_CHANGED.notify_all();
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new().name("native".into()).spawn(move || {
+        STEP.with(|s| s.set(Some(id)));
+        let r = f();
+        // Under the lock, as the caller's giving up: exactly one side takes the result.
+        let left = {
+            let mut s = slots();
+            let left = s.iter().any(|x| x.id == id && x.left);
+            if !left {
+                s.retain(|x| x.id != id);
+            }
+            left
+        };
+        if left {
+            late(r);
+            free();
+        } else {
+            SLOT_CHANGED.notify_all();
+            let _ = tx.send(r);
+        }
+    });
+    if let Err(e) = spawned {
+        free();
+        log!("{tid}: {step}: thread failed: {e}");
+        return Err(format!("{step}: thread: {e}"));
+    }
+    let t = Instant::now();
+    while t.elapsed() < limit && !stop() {
+        if let Ok(r) = rx.recv_timeout(Duration::from_millis(200).min(limit.saturating_sub(t.elapsed()))) {
+            return Ok(r);
+        }
+    }
+    let mut s = slots();
+    let Some(x) = s.iter_mut().find(|x| x.id == id) else {
+        // Freed this moment: the result is on its way.
+        drop(s);
+        return rx.recv().map_err(|_| format!("{step}: no result"));
+    };
+    x.left = true;
+    drop(s);
+    SLOT_CHANGED.notify_all();
+    let secs = t.elapsed().as_secs();
+    log!("{tid}: {step} did not return in {secs} s; left running, nothing else of {key} starts until it ends");
+    Err(format!("{step} did not return in {secs} s"))
 }
 
 /// One status poll (sceAppInstUtilGet[Patch]InstallStatus).
@@ -66,62 +167,78 @@ pub struct Native {
 }
 
 /// Hands `url` to sceAppInstUtilInstallByPackage. Ok: content id and task type (0 base, 1 addcont,
-/// 2 patch); Err: Sony's error code. Native codes are logged either way.
-pub fn submit(url: &str, name: &str) -> Result<(String, u8), u32> {
+/// 2 patch); Err: the error text. Native codes are logged either way. A call given up on (limit, Cancel) that
+/// is accepted later has its task cancelled when `fresh` (a base not installed before), as `install` does.
+fn submit(url: &str, name: &str, tid: &str, fresh: bool) -> Result<(String, u8), String> {
     let (Ok(c_url), Ok(c_name)) = (CString::new(url), CString::new(name)) else {
         log!("install {name}: NUL in the URL or name ({url})");
-        return Err(BAD_ARG);
+        return Err(refused(BAD_ARG));
     };
-    let mut cid = [0 as c_char; 48];
-    let mut task = -1;
-    let mut code = 0u32;
-    let mut note = [0 as c_char; 256];
-    LONG.fetch_add(1, Ordering::SeqCst);
-    let rc = unsafe {
-        km_pkg_install(c_url.as_ptr(), c_name.as_ptr(), cid.as_mut_ptr(), &mut task, &mut code,
-            note.as_mut_ptr(), note.len())
+    let (url, name, late_tid) = (url.to_string(), name.to_string(), tid.to_string());
+    let call = move || {
+        let mut cid = [0 as c_char; 48];
+        let mut task = -1;
+        let mut code = 0u32;
+        let mut note = [0 as c_char; 256];
+        let rc = unsafe {
+            km_pkg_install(c_url.as_ptr(), c_name.as_ptr(), cid.as_mut_ptr(), &mut task, &mut code,
+                note.as_mut_ptr(), note.len())
+        };
+        let note = unsafe { CStr::from_ptr(note.as_ptr()) }.to_string_lossy().into_owned();
+        log!("install {name}: {url}: {}", note.trim_end_matches("; "));
+        if rc != 0 {
+            return Err(code);
+        }
+        let cid = unsafe { CStr::from_ptr(cid.as_ptr()) }.to_string_lossy().into_owned();
+        // ponytail: an out-of-range type reads as 255.
+        Ok((cid, u8::try_from(task).unwrap_or(u8::MAX)))
     };
-    LONG.fetch_sub(1, Ordering::SeqCst);
-    let note = unsafe { CStr::from_ptr(note.as_ptr()) }.to_string_lossy().into_owned();
-    log!("install {name}: {url}: {}", note.trim_end_matches("; "));
-    if rc != 0 {
-        return Err(code);
-    }
-    let cid = unsafe { CStr::from_ptr(cid.as_ptr()) }.to_string_lossy().into_owned();
-    // ponytail: an out-of-range type reads as 255.
-    Ok((cid, u8::try_from(task).unwrap_or(u8::MAX)))
+    let late = move |r: Result<(String, u8), u32>| {
+        let Ok((cid, task)) = r else { return };
+        // On this thread, which still holds the key. An update, patch or DLC task fails by itself: its URL is gone.
+        let rc = match CString::new(cid.as_str()) {
+            Ok(c) if fresh && task == 0 => unsafe { km_pkg_cancel(c.as_ptr()) },
+            _ => 0,
+        };
+        log!("install {late_tid}: accepted late, content id {cid}, task type {task}; native cancel: 0x{:08X}", rc as u32);
+    };
+    bounded_late(APPINST, "sceAppInstUtilInstallByPackage", tid, SUBMIT_LIMIT, &|| CANCEL.load(Ordering::SeqCst), call, late)?
+        .map_err(refused)
 }
 
-/// The install status of `content_id` (the patch call when `patch`); Err: the native rc.
+/// The install status of `content_id` (the patch call when `patch`); Err: the native rc, `STUCK` when not asked.
 pub fn status(content_id: &str, patch: bool) -> Result<Native, i32> {
     let cid = CString::new(content_id).map_err(|_| BAD_ARG as i32)?;
-    let mut status = [0 as c_char; 16];
-    let (mut downloaded, mut total, mut error) = (0u64, 0u64, 0 as c_int);
-    let rc = unsafe {
-        km_pkg_status(cid.as_ptr(), patch as c_int, status.as_mut_ptr(), &mut downloaded,
-            &mut total, &mut error)
-    };
-    if rc != 0 {
-        return Err(rc);
-    }
-    let status = unsafe { CStr::from_ptr(status.as_ptr()) }.to_string_lossy().into_owned();
-    Ok(Native { status, downloaded, total, error })
+    bounded(APPINST, "sceAppInstUtilGetInstallStatus", content_id, STATUS_LIMIT, move || {
+        let mut status = [0 as c_char; 16];
+        let (mut downloaded, mut total, mut error) = (0u64, 0u64, 0 as c_int);
+        let rc = unsafe {
+            km_pkg_status(cid.as_ptr(), patch as c_int, status.as_mut_ptr(), &mut downloaded,
+                &mut total, &mut error)
+        };
+        if rc != 0 {
+            return Err(rc);
+        }
+        let status = unsafe { CStr::from_ptr(status.as_ptr()) }.to_string_lossy().into_owned();
+        Ok(Native { status, downloaded, total, error })
+    }).unwrap_or(Err(STUCK))
 }
 
 /// Ok(true) when the DLC's state is 4 (installed); Err: the native rc (NOT_FOUND until promoted).
 pub fn addcont_installed(content_id: &str) -> Result<bool, i32> {
     let cid = CString::new(content_id).map_err(|_| BAD_ARG as i32)?;
-    let mut state = 0 as c_int;
-    let rc = unsafe { km_addcont_installed(cid.as_ptr(), &mut state) };
-    if rc != 0 { Err(rc) } else { Ok(state == 4) }
+    bounded(APPINST, "sceAppInstUtilGetAddcontInstalledStatus", content_id, STATUS_LIMIT, move || {
+        let mut state = 0 as c_int;
+        let rc = unsafe { km_addcont_installed(cid.as_ptr(), &mut state) };
+        if rc != 0 { Err(rc) } else { Ok(state == 4) }
+    }).unwrap_or(Err(STUCK))
 }
 
 /// sceAppInstUtilCancelInstall rc. It addresses the base application: fresh base installs only.
 pub fn cancel_native(content_id: &str) -> i32 {
-    match CString::new(content_id) {
-        Ok(cid) => unsafe { km_pkg_cancel(cid.as_ptr()) },
-        Err(_) => BAD_ARG as i32,
-    }
+    let Ok(cid) = CString::new(content_id) else { return BAD_ARG as i32 };
+    bounded(APPINST, "sceAppInstUtilCancelInstall", content_id, STATUS_LIMIT, move || unsafe { km_pkg_cancel(cid.as_ptr()) })
+        .unwrap_or(STUCK)
 }
 
 // ---- the install job (one at a time, a queue in memory) ----
@@ -961,41 +1078,51 @@ fn prepare_base(state: &State, tid: &str) -> Result<bool, String> {
     let _work = state.work.lock().unwrap_or_else(|e| e.into_inner());
     let new = !crate::installed::marked(tid);
     crate::installed::mark(tid).map_err(|e| format!("{}/{tid}: {e}", crate::installed::MARKERS))?;
+    let r = remove_entry(state, tid);
+    if r.is_err() && new {
+        crate::installed::unmark(tid);
+    }
+    r.map(|()| new)
+}
+
+/// `prepare_base`'s work, each part a `bounded` step of its own: none can hold `work` for good, and the log
+/// names the one that did not return.
+fn remove_entry(state: &State, tid: &str) -> Result<(), String> {
+    const LIMIT: Duration = Duration::from_secs(30);
+    /// Above the limits of what `ps4fake::remove` runs (symbol resolution, AppUnInstall).
+    const REMOVE_LIMIT: Duration = Duration::from_secs(150);
+    let t = tid.to_string();
     // A fake-installed PS4 title: the installer would write through our nullfs into the hold dir.
     // The running job (busy_tid) keeps the scan from fake-installing it again.
-    if crate::ps4fake::registered(tid) || Path::new(crate::ps4fake::HOLD).join(tid).exists() {
+    let fake = bounded("app.db check", "app.db check", tid, LIMIT,
+        move || crate::ps4fake::registered(&t) || Path::new(crate::ps4fake::HOLD).join(&t).exists())?;
+    if fake {
         let running = state.running.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        if let Err(err) = crate::ps4fake::remove(tid, &running) {
-            if new {
-                crate::installed::unmark(tid);
-            }
-            return Err(err.to_string());
-        }
+        let t = tid.to_string();
+        bounded("PS4 fake-install removal", "PS4 fake-install removal", tid, REMOVE_LIMIT,
+            move || crate::ps4fake::remove(&t, &running).map_err(|e| e.to_string()))??;
     }
-    if !crate::register::is_registered(tid) {
-        return Ok(new);
-    }
+    let t = tid.to_string();
     // A copy of the console's own (an earlier, failed install) is never unmounted or uninstalled
     // here: checked before unmount_title, which removes every layer at /system_ex/app/<TID>.
-    if let Err(p) = crate::register::is_ours(tid) {
-        log!("{tid}: not Kraken's entry ({}): left for the installer", p.display());
-        return Ok(new);
-    }
-    if let Err(err) = crate::register::unmount_title(tid) {
-        if new {
-            crate::installed::unmark(tid);
+    let ours = bounded("app.db check", "app.db check", tid, LIMIT,
+        move || crate::register::is_registered(&t).then(|| crate::register::is_ours(&t)))?;
+    match ours {
+        None => return Ok(()),
+        Some(Err(p)) => {
+            log!("{tid}: not Kraken's entry ({}): left for the installer", p.display());
+            return Ok(());
         }
-        return Err(format!("/system_ex/app/{tid}: {err}"));
+        Some(Ok(())) => {}
     }
-    if let Err(err) = crate::register::uninstall(tid) {
-        if new {
-            crate::installed::unmark(tid);
-        }
-        return Err(format!("{tid}: Kraken's entry not removed: {err}"));
-    }
+    let t = tid.to_string();
+    bounded("unmount", "unmount", tid, LIMIT,
+        move || crate::register::unmount_title(&t).map_err(|e| format!("/system_ex/app/{t}: {e}")))??;
+    // Bounded inside, as its symbol resolution.
+    crate::register::uninstall(tid).map_err(|e| format!("{tid}: Kraken's entry not removed: {e}"))?;
     crate::register::forget(tid);
     log!("{tid}: Kraken's entry removed for the install");
-    Ok(new)
+    Ok(())
 }
 
 /// Submits the URL and polls until done (Ok), failed, idle or cancelled (Err); a failed fresh base
@@ -1012,7 +1139,7 @@ fn install(e: &Entry, srv: &Serving, url: &str, fresh: bool) -> Result<(), Strin
         }
     }
     let patch_before = patch_files(tid);
-    let (cid, task) = submit(url, &e.job.name.replace('\0', "")).map_err(refused)?;
+    let (cid, task) = submit(url, &e.job.name.replace('\0', ""), tid, fresh)?;
     log!("install {tid}: accepted, content id {cid}, task type {task}");
     let r = poll(srv, tid, &cid, task, fresh, &patch_before, &mut t);
     if r.is_err() && fresh && task == 0 {
@@ -1038,6 +1165,11 @@ fn poll(srv: &Serving, tid: &str, cid: &str, task: u8, fresh: bool, patch_before
         if CANCEL.load(Ordering::SeqCst) {
             return Err("cancelled".into());
         }
+        // The /pkg URL is closed in rest mode and its grace: only awake time counts as idle.
+        if crate::shutdown::sleeping() {
+            srv.live().last = Instant::now();
+            native.2 = Instant::now();
+        }
         let (idle, covered, failed) = {
             let l = srv.live();
             (l.last.elapsed(), l.coverage.covered(), l.failed.clone())
@@ -1050,6 +1182,7 @@ fn poll(srv: &Serving, tid: &str, cid: &str, task: u8, fresh: bool, patch_before
         }
         let n = match status(cid, task == 2) {
             Ok(n) => n,
+            Err(STUCK) => return Err("the installer does not answer: an earlier call to it is still running".into()),
             Err(rc) if !polled => {
                 let d = *deadline.get_or_insert_with(|| Instant::now() + START_TIMEOUT);
                 if Instant::now() >= d {

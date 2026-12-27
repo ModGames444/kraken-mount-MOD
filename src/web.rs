@@ -171,7 +171,7 @@ fn game_json(g: &Game, playgo_off: Option<&[String]>, crash: Option<&crate::cras
         "kind": kind,
         "packing": packing,
         "image": g.src.image.as_ref().map(|i| i.to_string_lossy()),
-        // A PS4 (CUSA) title.
+        // A PS4 title (scan::ps4).
         "ps4": crate::scan::ps4(&g.src.title_id),
         "drive": g.src.drive,
         "size": g.src.size,
@@ -274,7 +274,7 @@ fn base_done(installed: &HashMap<&str, (&str, bool)>, p: &Package) -> bool {
 fn ps4_pkg_card(p: &Package, have: Option<&(&str, bool)>) -> serde_json::Value {
     serde_json::json!({
         "title_id": p.title_id, "title_name": p.title_name, "version": p.version, "path": p.path.to_string_lossy(),
-        "kind": "pkg", "packing": null, "image": null, "ps4": true, "drive": p.drive, "size": p.size,
+        "kind": "pkg", "packing": null, "image": null, "ps4": !p.title_id.starts_with("PPSA"), "drive": p.drive, "size": p.size,
         "status": "package", "error": null, "cache_size": null, "cache_built": null, "backport": null,
         "playgo": null, "playgo_off": false, "crash": null, "installed": have.is_some(),
         "installed_version": have.map(|h| h.0), "ng_off": null, "ng_forced": false, "retail": false,
@@ -306,11 +306,34 @@ fn bind_ip() -> &'static str {
     if LOOPBACK.load(Ordering::Relaxed) { "127.0.0.1" } else { "0.0.0.0" }
 }
 
+/// The pid of a copy whose ports are closed for rest mode, from their closing until PORT is bound again (`serve`).
+const REST_PID: &str = "/data/krakenmount/rest.pid";
+
+/// The live copy that rests (it answers no /api/quit now).
+fn resting() -> Option<libc::pid_t> {
+    let pid = std::fs::read_to_string(REST_PID).ok()?.trim().parse::<libc::pid_t>().ok()?;
+    (pid > 0 && pid != std::process::id() as libc::pid_t && crate::launch::alive(pid)).then_some(pid)
+}
+
+/// Waits for a copy that rests to bind PORT again, at most 30 s.
+// shortcut: a pid reused after a power loss in rest mode costs this wait once.
+fn wait_rested() {
+    for i in 0..60 {
+        let Some(pid) = resting() else { return };
+        if i == 0 {
+            log!("web: another copy (pid {pid}) is in rest mode; waiting for it");
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    let _ = std::fs::remove_file(REST_PID);
+}
+
 /// Single instance: asks an older copy to quit (POST /api/quit), then binds PORT; retries 5 s. None: port taken.
 // Asked before binding: 0.0.0.0 and 127.0.0.1 listeners can coexist (SO_REUSEADDR). Asked each try:
 // it refuses while a scan pass runs.
 pub fn take_port(web_ui: &str) -> Option<TcpListener> {
     LOOPBACK.store(web_ui == "loopback", Ordering::Relaxed);
+    wait_rested();
     for _ in 0..20 {
         match TcpStream::connect(("127.0.0.1", PORT)) {
             Ok(mut s) => {
@@ -319,7 +342,12 @@ pub fn take_port(web_ui: &str) -> Option<TcpListener> {
             }
             Err(_) => {
                 if let Ok(l) = TcpListener::bind((bind_ip(), PORT)) {
-                    return Some(l);
+                    if resting().is_none() {
+                        return Some(l);
+                    }
+                    // It went to rest since the wait above: the port is free only for now.
+                    drop(l);
+                    wait_rested();
                 }
                 std::thread::sleep(Duration::from_millis(250));
             }
@@ -390,15 +418,52 @@ fn nonblocking(l: TcpListener, port: u16) -> TcpListener {
     l
 }
 
+/// The write end of serve's wake-up pipe (-1: none).
+static REST_PIPE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+
+/// The ports are closed for rest mode and not bound again yet.
+static REST_CLOSED: AtomicBool = AtomicBool::new(false);
+
+/// Part of `shutdown::stopping`: a newer copy started in rest mode may own the port, and this one then quits.
+pub fn rest_closed() -> bool {
+    REST_CLOSED.load(Ordering::SeqCst)
+}
+
+/// Rest mode entered or its grace over (shutdown.rs, after it changed `sleeping()`): the accept thread looks again.
+pub fn rest_changed() {
+    let fd = REST_PIPE.load(Ordering::Relaxed);
+    if fd >= 0 {
+        // Non-blocking: a full pipe already wakes the thread.
+        while unsafe { libc::write(fd, b"r".as_ptr().cast(), 1) } < 0
+            && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {}
+    }
+}
+
+/// serve's wake-up pipe, both ends non-blocking; the read end, or -1 (serve then looks every 2 s).
+fn rest_pipe() -> i32 {
+    let mut p = [-1i32; 2];
+    if unsafe { libc::pipe(p.as_mut_ptr()) } < 0 {
+        log!("web: wake-up pipe failed: {}; rest mode is seen within 2 s", std::io::Error::last_os_error());
+        return -1;
+    }
+    for fd in p {
+        unsafe { libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK) };
+    }
+    REST_PIPE.store(p[1], Ordering::Relaxed);
+    p[0]
+}
+
 /// Accepts on PORT (bind_ip) and on 127.0.0.1:SMP_PORT from this one thread (poll on both), one short-lived
 /// thread per connection. Once bound, registers the home-screen tile that opens the UI (once, in its own
 /// thread). SMP_PORT is busy while ShadowMount+ still runs: bound again every 2 s until it is free, and
-/// after an accept error (rest mode, as PORT).
+/// after an accept error (as PORT). Rest mode: both listeners are closed at its entry and bound again when
+/// `shutdown::sleeping()` ends (`rebind`'s rules); connections already accepted end on their own.
 pub fn serve(state: Arc<State>, listener: TcpListener) {
     use std::os::fd::AsRawFd;
     log!("web UI on port {PORT}");
     std::thread::spawn(|| crate::register::register_tile(PORT));
-    let mut listener = nonblocking(listener, PORT);
+    let mut listener = Some(nonblocking(listener, PORT));
+    let pipe = rest_pipe();
     let (mut smp, mut smp_logged): (Option<TcpListener>, bool) = (None, false);
     // An error or hang-up with nothing to accept: the socket is dead, bind it again.
     let dead = |r: libc::c_short| r & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0;
@@ -407,7 +472,29 @@ pub fn serve(state: Arc<State>, listener: TcpListener) {
     const EMPTY_WAKES: u32 = 50;
     let mut empty = [0u32; 2];
     loop {
-        if smp.is_none() {
+        let asleep = crate::shutdown::sleeping();
+        if asleep && !REST_CLOSED.swap(true, Ordering::SeqCst) {
+            // Before the ports close: a copy started from here on waits for this one.
+            // shortcut: a failed write only loses that wait; the later bind decides then (`rebind`).
+            if let Err(e) = std::fs::write(REST_PID, std::process::id().to_string()) {
+                log!("web: write {REST_PID}: {e}");
+            }
+        }
+        if asleep && (listener.is_some() || smp.is_some()) {
+            (listener, smp) = (None, None);
+            log!("web: rest mode: ports {PORT} and {SMP_PORT} closed");
+        }
+        if !asleep && listener.is_none() {
+            // None: asleep again meanwhile.
+            listener = rebind(&state).map(|l| nonblocking(l, PORT));
+            if listener.is_some() {
+                let _ = std::fs::remove_file(REST_PID);
+                REST_CLOSED.store(false, Ordering::SeqCst);
+                log!("web UI on port {PORT} again");
+            }
+            continue;
+        }
+        if !asleep && smp.is_none() {
             match TcpListener::bind(("127.0.0.1", SMP_PORT)) {
                 Ok(l) => {
                     smp_logged = false;
@@ -423,9 +510,12 @@ pub fn serve(state: Arc<State>, listener: TcpListener) {
         }
         // A negative fd is skipped by poll: SMP_PORT not bound yet, wake in 2 s to try again.
         let fd = |l: &TcpListener| libc::pollfd { fd: l.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-        let mut fds = [fd(&listener), smp.as_ref().map_or(libc::pollfd { fd: -1, events: 0, revents: 0 }, fd)];
-        let timeout = if smp.is_some() { -1 } else { 2000 };
-        if unsafe { libc::poll(fds.as_mut_ptr(), 2, timeout) } < 0 {
+        let none = libc::pollfd { fd: -1, events: 0, revents: 0 };
+        let mut fds = [listener.as_ref().map_or(none, fd), smp.as_ref().map_or(none, fd),
+            libc::pollfd { fd: pipe, events: libc::POLLIN, revents: 0 }];
+        // Asleep: looked at every 2 s too, so the ports never depend on the wake-up alone.
+        let timeout = if pipe >= 0 && smp.is_some() { -1 } else { 2000 };
+        if unsafe { libc::poll(fds.as_mut_ptr(), 3, timeout) } < 0 {
             let e = std::io::Error::last_os_error();
             if e.kind() != std::io::ErrorKind::Interrupted {
                 log!("web: poll on ports {PORT}, {SMP_PORT} failed: {e}");
@@ -433,21 +523,24 @@ pub fn serve(state: Arc<State>, listener: TcpListener) {
             }
             continue;
         }
-        if fds[0].revents != 0 {
-            let r = listener.accept();
+        if fds[2].revents != 0 {
+            let mut b = [0u8; 64];
+            unsafe { libc::read(pipe, b.as_mut_ptr().cast(), b.len()) };
+            // The state is read at the top; a connection that came with the sleep is not accepted.
+            continue;
+        }
+        if let (Some(l), true) = (&listener, fds[0].revents != 0) {
+            let r = l.accept();
             empty[0] = if matches!(&r, Err(e) if e.kind() == std::io::ErrorKind::WouldBlock) { empty[0] + 1 } else { 0 };
             match r {
                 Ok((conn, _)) => spawn_conn(&state, conn, false),
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && !dead(fds[0].revents) && empty[0] < EMPTY_WAKES => {}
                 Err(e) => {
                     empty[0] = 0;
-                    // Rest mode can close the listening socket (#110: after a wake the UI was gone and a
-                    // second copy could bind the port). ponytail: any accept error rebinds (a transient one
-                    // only drops the backlog); SMP_PORT waits meanwhile (rebind sleeps 1 s per try).
+                    // ponytail: any accept error rebinds at the top (a transient one only drops the
+                    // backlog); SMP_PORT waits meanwhile (rebind sleeps 1 s per try).
                     log!("web: accept on port {PORT} failed: {e}; binding it again");
-                    drop(listener);
-                    listener = nonblocking(rebind(&state), PORT);
-                    log!("web UI on port {PORT} again");
+                    listener = None;
                 }
             }
         }
@@ -480,10 +573,16 @@ fn smp_request(head: &str) -> bool {
 
 /// Binds PORT again, retrying every second. A newer copy that took the port meanwhile wins: this
 /// one quits, unless a game runs (its overlay would stay mounted; /api/quit refuses then too).
-fn rebind(state: &State) -> TcpListener {
+/// None: rest mode began, nothing is bound.
+// shortcut: two copies leaving rest mode together with different web_ui (0.0.0.0 and 127.0.0.1) can both
+// bind when their checks fall in the same instant; a bind lock file if that is ever seen.
+fn rebind(state: &State) -> Option<TcpListener> {
     let mut logged = false;
     loop {
         std::thread::sleep(Duration::from_secs(1));
+        if crate::shutdown::sleeping() {
+            return None;
+        }
         // A newer copy may hold the other address (0.0.0.0 vs 127.0.0.1, take_port): one that
         // answers counts as AddrInUse even if this bind would work.
         let bound = match TcpStream::connect(("127.0.0.1", PORT)) {
@@ -491,7 +590,7 @@ fn rebind(state: &State) -> TcpListener {
             Err(_) => TcpListener::bind((bind_ip(), PORT)),
         };
         match bound {
-            Ok(l) => return l,
+            Ok(l) => return Some(l),
             // An install does not keep this copy: its /pkg URL is on PORT, which the other copy now
             // answers (404), and two copies would scan at once. The install fails; its marker left
             // behind means not installed (as a payload killed mid-install).
@@ -1386,7 +1485,7 @@ fn row_json(r: &InstallRow) -> serde_json::Value {
     let path = r.path.to_string_lossy();
     serde_json::json!({"id": path, "path": path, "title_id": r.title_id, "name": r.name, "version": r.version,
         "kind": r.kind, "size": r.size, "drive": r.drive, "installed_version": r.installed_version, "retail": r.retail,
-        "pkg_retail": r.pkg_retail})
+        "pkg_retail": r.pkg_retail, "ps4": crate::scan::ps4(r.title_id)})
 }
 
 /// (installable, kept) of GET /api/install, from the last scan (`games`: State.games). `ask`: see

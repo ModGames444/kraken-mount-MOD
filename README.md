@@ -74,7 +74,7 @@ mounts, hides or deletes them.
 
 ## PS4 games
 
-A PS4 game (title id `CUSA...`) is found by its `sce_sys/param.sfo` and shows under the PS4 filter in the
+A PS4 game (title id usually `CUSA...`) is found by its `sce_sys/param.sfo` and shows under the PS4 filter in the
 Library. A game folder or an image registers like a PS5 game. A fake-signed PS4 base `.pkg` is
 fake-installed: Kraken Mount MOD writes the files an install leaves behind, links them to the `.pkg` where it
 lies, and the console reads the package itself at launch. A package that can't be fake-installed gets a

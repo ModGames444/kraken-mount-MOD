@@ -58,8 +58,8 @@ fn read(path: &Path, len: u64) -> io::Result<Parts> {
     if pkg.pkg_size() != len {
         return Err(bad(format!("a cut copy: the header says {} bytes, the file has {len}", pkg.pkg_size())));
     }
-    if !crate::scan::ps4(pkg.title_id()) {
-        return Err(bad(format!("{} is not a CUSA title", pkg.title_id())));
+    if !crate::scan::valid_tid(pkg.title_id()) || pkg.title_id().starts_with("PPSA") {
+        return Err(bad(format!("{} is not a PS4 title id", pkg.title_id())));
     }
     let sfo = crate::scan::cnt_file(path, "param.sfo").ok_or_else(|| bad("no param.sfo"))?;
     let category = crate::scan::sfo_string(&sfo, "CATEGORY").unwrap_or_default();
@@ -440,6 +440,7 @@ pub fn remove(tid: &str, running: &HashSet<String>) -> io::Result<()> {
     }
     {
         let _stack = crate::register::lock_stacks();
+        crate::install::still_wanted().map_err(|e| err(format!("{tid}: {e}")))?;
         unmount_locked(tid, running.contains(tid))?;
         if let Some(m) = top(&dst).map_err(|e| err(format!("{tid}: {dst}: {e}")))? {
             return Err(err(format!("{tid}: {dst}: still a {} of {} mounted; not removed", m.fstype, m.from)));
@@ -451,6 +452,7 @@ pub fn remove(tid: &str, running: &HashSet<String>) -> io::Result<()> {
     if owned(tid) && in_db {
         crate::register::uninstall(tid).map_err(|e| io::Error::new(e.kind(), format!("{tid}: {e}")))?;
     }
+    crate::install::still_wanted().map_err(|e| err(format!("{tid}: {e}")))?;
     match fs::remove_dir_all(&hold) {
         Err(e) if e.kind() != ErrorKind::NotFound => Err(io::Error::new(e.kind(), format!("{tid}: remove {hold}: {e}"))),
         _ => Ok(()),

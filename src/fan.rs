@@ -286,7 +286,7 @@ fn run(state: &State) {
         tries = 0;
         let (soc, cpu, m2) = sample();
         // ponytail: "a game runs" = a title in `running`; any other game counts as the menu. A game
-        // (CUSA/PPSA) goes before a homebrew running beside it (as State::game_running).
+        // (PS4 or PPSA) goes before a homebrew running beside it (as State::game_running).
         let tid = state.running.lock().unwrap().iter().min_by_key(|t| (crate::scan::homebrew(t), t.as_str())).cloned();
         let mut l = live();
         (l.soc, l.cpu, l.m2) = (soc, cpu, m2);

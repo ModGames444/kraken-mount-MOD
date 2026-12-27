@@ -22,9 +22,9 @@ pub static STOPPING: AtomicBool = AtomicBool::new(false);
 /// Rest mode, from the edge into SUSPEND_ON_GOING/MAIN_ON_STANDBY to RESUME_GRACE after WORKING.
 static SLEEPING: AtomicBool = AtomicBool::new(false);
 
-/// Stop, shutdown or rest mode: no scan pass, no new mount (register, image).
+/// Stop, shutdown or rest mode (until the web port is bound again): no scan pass, no new mount (register, image).
 pub fn stopping() -> bool {
-    STOPPING.load(Ordering::SeqCst) || sleeping()
+    STOPPING.load(Ordering::SeqCst) || sleeping() || crate::web::rest_closed()
 }
 
 pub fn sleeping() -> bool {
@@ -79,6 +79,7 @@ fn watch(state: &State) {
             SLEEPING.store(false, Ordering::SeqCst);
             crate::launch::log_rest_mode(false);
             log!("rest mode: left; the next scan pass mounts again");
+            crate::web::rest_changed();
             state.wake();
         }
         let mut pattern = 0u64;
@@ -114,6 +115,8 @@ fn watch(state: &State) {
 /// the Files job cancelled, then our stacks and image mounts on an ejectable drive released.
 fn sleep(state: &State) {
     SLEEPING.store(true, Ordering::SeqCst);
+    // The accept thread closes both web listeners now, not after the unmounts.
+    crate::web::rest_changed();
     crate::launch::log_rest_mode(true);
     let left = crate::launch::prepare_sleep(SLEEP_EXIT_TIMEOUT);
     if !left.is_empty() {

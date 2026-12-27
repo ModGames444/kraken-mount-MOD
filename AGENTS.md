@@ -14,7 +14,7 @@ sandbox. Web UI on port 8097 (opened from the "Kraken Mount MOD" home-screen til
   console (`/user/app`, extended storage), which are never registered; with `ampr_installed` (per game) an internal
   debug FPKG install runs through ng from its `app.pkg` (cache mounted at `/system_ex/app/<TID>`, no license check). FPKG games and patch/DLC `.pkg` files can be
   installed through the console installer (game sheet Install for FPKG games, Install tab for patch/DLC).
-- PS4 (CUSA) games, the ShadowMountPlus way: folders named by `sce_sys/param.sfo` (a `param.json` without a titleId does
+- PS4 games (a CUSA id, or any other id but PPSA whose files say PS4; `scan::ps4`), the ShadowMountPlus way: folders named by `sce_sys/param.sfo` (a `param.json` without a titleId does
   not count), images holding one. A fake-signed PS4 base `.pkg` is fake-installed the ps4mount way (`src/ps4fake.rs`: install
   files, an `app.pkg` symlink in `/system_data/krakenmount/app/<TID>`, nullfs over `/user/app/<TID>`, InstallAll; the system
   mounts the PFS at launch). Kraken never mounts a PS4 PFS or LVD itself (it fails, and one option set panics
@@ -60,7 +60,7 @@ sandbox. Web UI on port 8097 (opened from the "Kraken Mount MOD" home-screen til
 | `src/shutdown.rs` | console shutdown and rest-mode watch, release_all (title stacks, then images, then the PS4 fake-install mounts; also the UI's Stop) |
 | `src/fan.rs` | Fan tab: the `/dev/icc_fan` target temperature, SoC/CPU/M.2 temperatures (`fan_*` settings, `GET /api/fan`) |
 | `src/update.rs` | self-update: latest Kraken Mount MOD release checked at start, `/api/self_update` sends it to elfldr |
-| `src/i18n.rs` | toast texts in the console language (27 languages; the UI has 11) |
+| `src/i18n.rs` | toast texts in the console language (27 languages; the UI has 12) |
 | `crates/kraken-mount-pkg` | FPKG reader and its Kraken decoder (`decoder` module); the PS4 install-file builders (`ps4fake`, port of ps4mount build.c) |
 | `ps5/` | Docker build, linker, C shims (`compat.c` holds PS5 libc adapters, `appdb.c` writes app.db through the SQLite amalgamation the Dockerfile fetches) |
 | `ps5/installer.c` | `sceAppInstUtilInstallByPackage` with the creds swap (port of dump-forge `forge_pkg_install`), status, cancel, one AppInstUtil lock |
@@ -97,7 +97,7 @@ sandbox. Web UI on port 8097 (opened from the "Kraken Mount MOD" home-screen til
 - Old-layout caches (`/data/krakenmount/<TID>`) are deleted by hand: no cleanup code for them.
 - Pkg-specific behaviour in ng goes behind `pkg_mode()`; zstd/LZ4 behaviour stays unchanged. Pkg perf
   changes need an A/B launch of at least two pkg games, with numbers.
-- PS4 titles (`scan::ps4`, the CUSA prefix) never get ampr-emu-ng, dlc_emu/pgo_stub, a fakelib overlay, NSFS
+- PS4 titles (`scan::ps4`: CUSA always, PPSA never, any other id by its files: named by `param.sfo` with no title id in `param.json`, or a `\x7FCNT` package) never get ampr-emu-ng, dlc_emu/pgo_stub, a fakelib overlay, NSFS
   redirects, the fonts nullfs, a snd0info app.db write or the kstuff toast, and the UI shows no ng or PlayGo
   switch for them. They keep a cache with `.done` so the launch watcher marks them running. A fake-installed title
   (`Kind::Ps4Pkg`) gets nothing mounted in its sandbox and no `/system_ex/app` stack; no pfs/LVD mount code or probe for

@@ -1110,8 +1110,8 @@ fn auto_remove(state: &State, s: &Settings, r: &scan::ScanResult, timers: &mut M
     let missing = missing_sources(r, &running);
     let keys: HashSet<String> = missing.keys().cloned().collect();
     for tid in timers.due(&keys, now, s.auto_remove_delay_secs) {
-        // A game may have started since `running` was read: stop, the next full pass retries.
-        if state.game_running() {
+        // A game may have started since `running` was read, or rest mode or a stop began: the next full pass retries.
+        if state.game_running() || shutdown::stopping() {
             return;
         }
         let source = &missing[&tid];
@@ -1161,7 +1161,12 @@ fn auto_remove(state: &State, s: &Settings, r: &scan::ScanResult, timers: &mut M
                 log!("{tid}: source {source} missing for {n} s, removed from the home screen");
                 state.titles.lock().unwrap().remove(&tid);
             }
-            Err(e) => log!("{tid}: auto-remove: uninstall ({source}): {e}"),
+            Err(e) => {
+                log!("{tid}: auto-remove: uninstall ({source}): {e}");
+                if shutdown::stopping() {
+                    timers.removed.remove(&tid);
+                }
+            }
         }
     }
 }
@@ -1341,6 +1346,9 @@ fn main() {
             if done {
                 state.forced.lock().unwrap().extend(keep);
             }
+        }
+        if shutdown::stopping() {
+            continue;
         }
         publish(&state, &r);
         // Image mounts no source uses are released before processing, so a moved image's title sees

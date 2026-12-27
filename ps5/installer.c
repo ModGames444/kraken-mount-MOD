@@ -16,8 +16,6 @@
 #include <string.h>
 #include <unistd.h>
 
-void km_appinst_begin(void);
-void km_appinst_end(void);
 int km_pkg_install(const char *url, const char *name, char content_id[48], int *task_type,
                    unsigned *code, char *note, size_t note_len);
 int km_pkg_status(const char *content_id, int patch, char status[16], uint64_t *downloaded,
@@ -34,6 +32,8 @@ int km_pkg_cancel(const char *content_id);
 #define MAX_INSTALL_URL 127
 /* SCE kernel EINVAL, used only if the caller violates the URL limit. */
 #define BAD_INSTALL_URL 0x80020016u
+/* SCE kernel EBUSY: another call holds the lock. */
+#define BUSY 0x80020010u
 
 /* SMP's AppInstUtil layouts, sizes verified against the console's 9.40 library. The metadata is
  * six pointers and eight words: Sony reads the word after icon (nonzero there sends a plain install
@@ -78,15 +78,11 @@ int sceAppInstUtilGetPatchInstallStatus(const char *content_id, pkg_status *stat
 int sceAppInstUtilGetAddcontInstalledStatus(const char *content_id, int *installed);
 int sceAppInstUtilCancelInstall(const char *content_id);
 
-/* Every sceAppInstUtil call in the payload runs under this lock, one at a time: the calls here
- * take it themselves, src/register.rs takes it through km_appinst_begin/end (src/install.rs
- * AppInst). Not recursive: a holder never calls back in. */
+/* The calls here run one at a time, and no thread ever waits for the lock: src/install.rs runs every
+ * sceAppInstUtil call of the payload (these and src/register.rs's) as one bounded step at a time, so the
+ * lock is free unless a call never returned; then the next one gets BUSY at once. */
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static int initialized;
-
-void km_appinst_begin(void) { pthread_mutex_lock(&lock); }
-
-void km_appinst_end(void) { pthread_mutex_unlock(&lock); }
 
 /* Static, not on the thread's stack: the PlayGo info is about 10 KiB. Used under `lock`. */
 static pkg_metadata meta;
@@ -164,7 +160,10 @@ int km_pkg_install(const char *url, const char *name, char content_id[48], int *
         *code = BAD_INSTALL_URL;
         return -1;
     }
-    pthread_mutex_lock(&lock);
+    if (pthread_mutex_trylock(&lock) != 0) {
+        *code = BUSY;
+        return -1;
+    }
     creds saved = creds_acquire(note, note_len);
     /* ponytail: initialized once and never terminated, as ps5upload does (after the credentials:
      * Initialize runs as SYSTEM). Only a success is kept: a failed Initialize is tried again by the
@@ -229,7 +228,7 @@ int km_pkg_status(const char *content_id, int patch, char status[16], uint64_t *
     *downloaded = 0;
     *total = 0;
     *error_code = 0;
-    pthread_mutex_lock(&lock);
+    if (pthread_mutex_trylock(&lock) != 0) return (int)BUSY;
     creds saved = creds_acquire(note, sizeof(note));
     init_once();
     memset(&status_buf, 0, sizeof(status_buf));
@@ -252,7 +251,7 @@ int km_addcont_installed(const char *content_id, int *state) {
     char note[8];
     note[0] = 0;
     *state = 0;
-    pthread_mutex_lock(&lock);
+    if (pthread_mutex_trylock(&lock) != 0) return (int)BUSY;
     creds saved = creds_acquire(note, sizeof(note));
     init_once();
     int rc = sceAppInstUtilGetAddcontInstalledStatus(content_id, state);
@@ -266,7 +265,7 @@ int km_addcont_installed(const char *content_id, int *state) {
 int km_pkg_cancel(const char *content_id) {
     char note[8];
     note[0] = 0;
-    pthread_mutex_lock(&lock);
+    if (pthread_mutex_trylock(&lock) != 0) return (int)BUSY;
     creds saved = creds_acquire(note, sizeof(note));
     int rc = sceAppInstUtilCancelInstall(content_id);
     creds_release(&saved, note, sizeof(note));

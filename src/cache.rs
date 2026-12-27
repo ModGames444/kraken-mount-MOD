@@ -662,7 +662,7 @@ fn merges_game_lib(src: &Source, s: &Settings) -> bool {
 const STAMP_V: u64 = 3;
 
 pub fn stamp(src: &Source, _s: &Settings) -> serde_json::Value {
-    serde_json::json!({
+    let mut st = serde_json::json!({
         "v": STAMP_V,
         "kind": kind_name(src.kind),
         "source": src.path.to_string_lossy(),
@@ -670,7 +670,18 @@ pub fn stamp(src: &Source, _s: &Settings) -> serde_json::Value {
         "backport": src.backport.as_ref().map(|b| b.to_string_lossy()),
         // Which lib dir was used: a removed or newly added fakelib/fakelib2 changes it.
         "fakelib": lib_dir(src).map(|p| p.to_string_lossy().into_owned()),
-    })
+    });
+    // Only a PS4 title without the CUSA prefix has the key (`stamp_ps4`): every other stamp stays as it was.
+    if !src.title_id.starts_with("CUSA") && crate::scan::ps4(&src.title_id) {
+        st["ps4"] = true.into();
+    }
+    st
+}
+
+/// The `.done` stamp's "ps4" of title `tid`: its cache was built as a PS4 title's (`scan::ps4` before the first scan).
+pub fn stamp_ps4(tid: &str) -> bool {
+    fs::read(dir(tid).join(DONE)).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .is_some_and(|v| v["ps4"] == true)
 }
 
 /// The stamp's "kind" names (the strings are on consoles' `.done` files: never change them).
@@ -1247,6 +1258,10 @@ pub fn check(src: &Source, s: &Settings) -> Fresh {
     // An older layout rebuilds, moved or not (only_moved would refuse it too: "v" differs).
     if old.get("v") != new.get("v") {
         return Fresh::Stale(format!("cache layout v{} -> v{STAMP_V}", old.get("v").unwrap_or(&serde_json::Value::Null)));
+    }
+    // Before the move check, which looks at the new stamp's keys only: built as a PS4 title and now not one, or the reverse.
+    if old.get("ps4") != new.get("ps4") {
+        return Fresh::Stale("PS4 title or not changed".into());
     }
     if old.get("source") != new.get("source") {
         if let Some(from) = old["source"].as_str().map(PathBuf::from) {

@@ -599,7 +599,8 @@ fn read_retail(path: &Path, len: u64) -> io::Result<bool> {
 /// (path, size, mtime, reason).
 fn ps4_pkg(path: &Path, size: u64, mtime: SystemTime, class: &PkgClass) -> Option<Source> {
     static LOGGED_WHY: OnceLock<Mutex<HashSet<(PathBuf, u64, SystemTime, String)>>> = OnceLock::new();
-    if class.0 != PkgKind::Base || !ps4(&class.2) {
+    // Any title id: `eligible` refuses a PS5 one, and `ps4` learns the title only from the source this makes.
+    if class.0 != PkgKind::Base {
         return None;
     }
     // eligible's own memo keeps every verdict but an OS error, which is retried next pass.
@@ -1125,6 +1126,7 @@ pub fn scan(roots: &[String], exclude: &[String], include: &[String], backports:
     }
     result.games = games.into_iter().flatten().collect();
     result.games.sort_by(|a, b| a.title_name.cmp(&b.title_name));
+    learn_ps4(&result.games);
     // A fixed error that comes back is logged again.
     if let Some(logged) = LOGGED.get() {
         let errors: HashSet<&PathBuf> = result.errors.iter().map(|(p, _)| p).collect();
@@ -1278,10 +1280,57 @@ pub fn valid_tid(t: &str) -> bool {
         && !t.starts_with("NPXS")
 }
 
-/// A PS4 game: no ampr-emu-ng, emulators, fakelib overlay, backport or snd0info for it.
-/// shortcut: by the CUSA prefix; PS4 homebrew with another prefix is treated as a PS5 title.
+/// Title id -> PS4 or not, for the ids that are neither CUSA nor PPSA (`learn_ps4`).
+static PS4: Mutex<std::collections::BTreeMap<String, bool>> = Mutex::new(std::collections::BTreeMap::new());
+
+/// A PS4 game: no ampr-emu-ng, emulators, fakelib overlay, backport or snd0info for it. CUSA always, PPSA never. Any other
+/// id: what the last scan found (`learn_ps4`), else what the title's cache was built as (the `.done` stamp, so a title
+/// launched before the first scan of a run is known). Unknown is PS5.
 pub fn ps4(t: &str) -> bool {
-    t.starts_with("CUSA")
+    if t.starts_with("CUSA") || t.starts_with("PPSA") || !valid_tid(t) {
+        return t.starts_with("CUSA");
+    }
+    let known = PS4.lock().unwrap_or_else(|e| e.into_inner()).get(t).copied();
+    known.unwrap_or_else(|| crate::cache::stamp_ps4(t))
+}
+
+/// Whether `dir/app.pkg` starts with `\x7FCNT`; a missing one does not, None when it cannot be read or `dir` is gone.
+fn cnt_head(dir: &Path) -> Option<bool> {
+    use std::io::Read;
+    let mut m = [0u8; 4];
+    match fs::File::open(dir.join("app.pkg")).and_then(|mut f| f.read_exact(&mut m)) {
+        Ok(()) => Some(m == *b"\x7FCNT"),
+        Err(e) if e.kind() == ErrorKind::NotFound && dir.is_dir() => Some(false),
+        Err(_) => None,
+    }
+}
+
+/// Whether the source's own files make it a PS4 title: a fake-installed package is one, an FPKG is not, an install by
+/// its app.pkg header, a folder or image when its param.sfo names it (no param.json with a title id, as `read_game`).
+/// None when that cannot be read now.
+fn ps4_source(src: &Source) -> Option<bool> {
+    match (src.kind, &src.image) {
+        (Kind::Ps4Pkg, _) => Some(true),
+        (Kind::Pkg, _) => Some(false),
+        (Kind::Installed, _) => cnt_head(&src.path),
+        (Kind::Folder(_), Some(image)) => crate::image::probe(image).ok().map(|p| p.param.starts_with(b"\0PSF")),
+        (Kind::Folder(_), None) => match read_param(&src.path) {
+            Ok(json) => Some(parse_param(&json).is_err()),
+            // No param.json, or one over the size cap (`read_game` takes the param.sfo then). The param.sfo must still
+            // read: an unplugged drive has neither file.
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::InvalidData) =>
+                read_capped(&ci_path(&src.path, "sce_sys/param.sfo"), 1 << 20).ok().map(|_| true),
+            Err(_) => None,
+        },
+    }
+}
+
+/// The one place `ps4` learns a title: from the pass's games. An unreadable source keeps what was known.
+fn learn_ps4(games: &[Source]) {
+    // Read before the lock: `ps4` is asked from the web and launch threads.
+    let found: Vec<(String, bool)> = games.iter().filter(|g| !g.title_id.starts_with("CUSA") && !g.title_id.starts_with("PPSA"))
+        .filter_map(|g| Some((g.title_id.clone(), ps4_source(g)?))).collect();
+    PS4.lock().unwrap_or_else(|e| e.into_inner()).extend(found);
 }
 
 /// (title id, name, version) of a param.sfo: TITLE_ID, TITLE (the id when blank), APP_VER.
@@ -1299,7 +1348,7 @@ pub fn parse_game(data: &[u8]) -> io::Result<(String, String, String)> {
     if data.starts_with(b"\0PSF") { parse_sfo(data) } else { parse_param(data) }
 }
 
-/// A homebrew title id (SMP 1.7beta6): a valid one that is not a PS4 (CUSA) or PS5 (PPSA) game.
+/// A homebrew title id (SMP 1.7beta6): a valid one that is not a PS4 (`ps4`) or PS5 (PPSA) game.
 pub fn homebrew(t: &str) -> bool {
-    valid_tid(t) && !t.starts_with("CUSA") && !t.starts_with("PPSA")
+    valid_tid(t) && !t.starts_with("PPSA") && !ps4(t)
 }
